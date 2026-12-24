@@ -123,7 +123,7 @@ export async function buildSummary(
     try {
       const result = await completeStructured(
         llm,
-        { messages: summaryMessages(lesson, session, turns, corrections), maxTokens: 1_500, temperature: 0.3, purpose: "summary" },
+        { messages: summaryMessages(lesson, session, turns, corrections), maxTokens: 1_500, temperature: 0.3, rateLimitWaitMs: 20_000, purpose: "summary" },
         summaryOutputSchema,
       );
       if (result.ok) written = result.value;

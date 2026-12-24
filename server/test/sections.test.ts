@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildSections, sectionKind } from "../src/lessons/sections.js";
 import { lessonMeta } from "../src/lessons/title.js";
-import { readPdf, type PdfPage } from "../src/pdf/read.js";
+import { readPdf, toLines, type PdfPage } from "../src/pdf/read.js";
 import { samplePdf } from "./fixtures.js";
 
 const page = (number: number, ...lines: [string, number][]): PdfPage => ({ number, lines: lines.map(([text, size]) => ({ text, size })) });
@@ -43,6 +43,33 @@ describe("buildSections", () => {
     expect(sections[0]).toMatchObject({ title: "Introduction", kind: "other", page: 1 });
     expect(emptyPages).toEqual([]);
     expect(buildSections([page(1, FILLER), page(2)]).emptyPages).toEqual([2]);
+  });
+
+  it("skips overview and closing slides, and files answer pages under the section they answer", () => {
+    const { sections } = buildSections([
+      page(1, ["本課重點", 50], ["CLASS", 50], ["OVERVIEW", 50], ["閱讀/Reading", 30]),
+      page(2, ["Reading", 50], ["The best pet is ____, it is quiet.", 32]),
+      page(3, ["Reading Comprehension", 50], ["Why does Ann like this pet?", 32]),
+      page(4, ["Grammar", 50], ["The tea is ____ hot.", 32]),
+      page(5, ["Review and Q&A", 50]),
+      page(6, ["請同學記得完成作業", 48], ["課程結束", 80], ["THE END", 80]),
+      page(7, ["Answer Key", 120]),
+      page(8, ["Reading", 50], ["The best pet is a cat, it is quiet.", 32]),
+    ]);
+    expect(sections.map(({ title, kind, page }) => ({ title, kind, page }))).toEqual([
+      { title: "Reading", kind: "reading", page: 2 },
+      { title: "Reading Comprehension", kind: "reading", page: 3 },
+      { title: "Grammar", kind: "grammar", page: 4 },
+    ]);
+    const reading = "The best pet is ____, it is quiet.\n[Answer key]\nThe best pet is a cat, it is quiet.";
+    expect(sections[0]!.sourceMarkdown).toBe(reading);
+    expect(sections[1]!.sourceMarkdown).toBe(`Why does Ann like this pet?\n[Background: the text these questions are about]\n${reading}`);
+    expect(sections[2]!.sourceMarkdown).toBe("The tea is ____ hot.");
+  });
+
+  it("joins letter-spaced text but keeps ordinary short words apart", () => {
+    const item = (str: string) => ({ str, width: 10, height: 20, transform: [1, 0, 0, 20, 0, 0], hasEOL: true });
+    expect(toLines([item("本 課 重 點"), item("I am a cat")]).map((l) => l.text)).toEqual(["本課重點", "I am a cat"]);
   });
 
   it("maps known names, including typos, to kinds", () => {

@@ -2,7 +2,7 @@ import type { Lesson, LessonSource, Section } from "../lessons/types.js";
 import type { ChatMessage } from "../llm/provider.js";
 import type { Settings } from "../settings.js";
 import { MAX_FOLLOW_UPS, type Step, type TurnPlan } from "./controller.js";
-import type { TurnInput, TurnRecord } from "./types.js";
+import type { TeacherMeta, TurnInput, TurnRecord } from "./types.js";
 
 const MAX_MATERIAL_CHARS = 5_000;
 const HISTORY_TURNS = 12;
@@ -16,6 +16,8 @@ Teaching rules:
 - Speak English only in teacherReply. Use at most 3 short sentences (about 40 words) at ${level} level and ask
   exactly one question per turn. Do not add examples or long explanations unless the student asks for them.
 - teacherReply is spoken, so write plain text: no Markdown, asterisks, quotes around phrases, lists or emoji.
+- When the student has answered, first react to what they said in one short, specific sentence, as a real
+  teacher would ("Tainan is great for food!"), then ask. Do not only say "Great" or "Next question".
 - Follow the controller instructions about which question to ask. Ask, wait, give feedback and follow up.
   Never just read out the answer key. The material may contain model answers and the student's own earlier
   answers; use them only to judge and guide.
@@ -83,6 +85,7 @@ function material(section: Section, source: LessonSource): string {
       : section.sourceMarkdown;
     return [
       "This is a warm-up chat about the student's recent life. Ask open questions about now and listen.",
+      "The lesson topic comes later: do not mention it or ask about it yet.",
       "The notes below are the student's own diary from an earlier class (teacher-only background). Do not quiz the",
       "student on them; at most mention them naturally, e.g. ask how a situation they wrote about is going now.",
       diary.slice(0, MAX_MATERIAL_CHARS) || "(no notes)",
@@ -205,7 +208,7 @@ export function buildTeacherMessages({ lesson, plan, settings, history, student 
 
   const messages: ChatMessage[] = [{ role: "system", content: `${teacherSystemPrompt(settings)}\n\n${context}` }];
   for (const t of history.slice(-HISTORY_TURNS)) {
-    if (t.role === "teacher" && t.teacherText) messages.push({ role: "assistant", content: t.teacherText });
+    if (t.role === "teacher" && t.teacherText) messages.push({ role: "assistant", content: pastReply(t.teacherText, t.meta) });
     if (t.role === "student" && t.transcript) messages.push({ role: "user", content: studentMessage(t.transcript, t.inputLanguage, t.verifiedByStudent) });
   }
   if (student) {
@@ -215,6 +218,16 @@ export function buildTeacherMessages({ lesson, plan, settings, history, student 
   }
   return messages;
 }
+
+/** In the full reply format: models imitate their earlier turns, so plain text or missing fields there come back in the next reply. */
+const pastReply = (teacherReply: string, meta: TeacherMeta | null) =>
+  JSON.stringify({
+    teacherReply,
+    intent: meta?.intent ?? "other",
+    nextAction: meta?.nextAction ?? "follow_up",
+    corrections: [],
+    assistance: meta?.assistance ?? null,
+  });
 
 function studentMessage(text: string, inputLanguage: string | null, verified: boolean | null): string {
   return JSON.stringify({

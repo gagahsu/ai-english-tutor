@@ -3,6 +3,7 @@ import { AppError } from "../errors.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { completeStructured } from "../llm/structured.js";
 import { getLesson, saveExtraction } from "./repository.js";
+import { ANSWER_KEY_LABEL, BACKGROUND_LABEL } from "./sections.js";
 import { sectionContentSchema, type ExtractionStatus, type Lesson, type LessonSource, type Section, type SectionContent, type SectionKind } from "./types.js";
 
 // Sections that only hold links or leftovers; nothing to ask about.
@@ -46,10 +47,10 @@ export async function extractLesson(db: Db, llm: LlmProvider, lessonId: string):
       }
       const result = await completeStructured(
         llm,
-        { messages: extractionMessages(lesson, section), maxTokens: 4_000, temperature: 0, purpose: "extract" },
+        { messages: extractionMessages(lesson, section), maxTokens: 4_000, temperature: 0, rateLimitWaitMs: 65_000, purpose: "extract" },
         extractionSchema,
       );
-      saveExtraction(db, section.id, section.sourceHash, result.ok ? tidy({ kind: section.kind, source: lesson.source }, result.value) : null);
+      saveExtraction(db, section.id, section.sourceHash, result.ok ? tidy({ kind: section.kind, source: lesson.source }, withoutBackgroundBlanks(section, result.value)) : null);
     }
     const after = getLesson(db, lessonId)!;
     return {
@@ -62,11 +63,25 @@ export async function extractLesson(db: Db, llm: LlmProvider, lessonId: string):
   }
 }
 
+/** Models keep re-asking the blanks of the passage a comprehension page refers to; those were done in its own section. */
+export function withoutBackgroundBlanks(section: { sourceMarkdown: string }, content: SectionContent): SectionContent {
+  const [own, background] = section.sourceMarkdown.split(BACKGROUND_LABEL);
+  if (background === undefined || own!.includes("__")) return content;
+  const about = (text: string | undefined) => /\bblanks?\b|_{2,}/i.test(text ?? "");
+  return {
+    ...content,
+    prompts: content.prompts.filter((p) => !about(p)),
+    referenceAnswers: content.referenceAnswers.filter((a) => !about(a.prompt)),
+  };
+}
+
 /** Strips Markdown the model copies from the notes and drops repeated questions. */
 export function tidy(section: { kind: SectionKind; source: LessonSource }, content: SectionContent): SectionContent {
   const clean = (text: string) => text.replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim();
   const seen = new Set<string>();
-  const prompts = content.prompts.map(clean).filter((p) => {
+  // "Look at the first question. What's your sign?": the question alone is enough.
+  const direct = (text: string) => clean(text).replace(/^Look at (?:the \w+ question|question \d+)[.,:]\s*(?=\S)/i, "");
+  const prompts = content.prompts.map(direct).filter((p) => {
     const key = p.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!key || seen.has(key)) return false;
     seen.add(key);
@@ -78,7 +93,7 @@ export function tidy(section: { kind: SectionKind; source: LessonSource }, conte
       .map((v) => ({ term: clean(v.term), ...(v.meaningZh ? { meaningZh: clean(v.meaningZh) } : {}) }))
       .filter((v) => v.term),
     referenceAnswers: content.referenceAnswers
-      .map((r) => ({ ...(r.prompt ? { prompt: clean(r.prompt) } : {}), answer: clean(r.answer) }))
+      .map((r) => ({ ...(r.prompt ? { prompt: direct(r.prompt) } : {}), answer: clean(r.answer) }))
       .filter((r) => r.answer),
   };
 }
@@ -99,7 +114,8 @@ Traditional Chinese mixed). The student has the handout on screen while a teache
 
 - "prompts": what the teacher asks, in English, in teaching order: first the exercises and questions printed in
   the section, in their order, with any key words they depend on asked just before (What does "..." mean?); then at
-  most two questions linking the topic to the student's own life or opinion. Turn a fill-in-the-blank or matching
+  most two questions linking the topic to the student's own life or opinion. When the handout prints a question, use that question itself,
+  word for word ("Do you like cats?"); never ask what the question is. Turn a fill-in-the-blank or matching
   item into a clear spoken question that says where to look, e.g. "Look at blank 1. What word goes there?".
   Never include the answer in a prompt. For a grammar section, end with asking for the student's own sentence.
 - "vocabulary": 3 to 8 useful words or phrases from the text, as {"term": English, "meaningZh": meaning in Traditional Chinese}.
@@ -107,6 +123,9 @@ Traditional Chinese mixed). The student has the handout on screen while a teache
   Work the answers out from the text. If an answer cannot be known from the text, such as a word heard in a
   video, leave that exercise out of "prompts" too.
 
+Text after "${ANSWER_KEY_LABEL}" repeats an exercise with its answers filled in: use it for "referenceAnswers" only.
+Text after "${BACKGROUND_LABEL}" was covered in an earlier section: use it to work out
+answers, but never ask about its blanks or exercises: they are finished.
 Ignore page furniture such as logos and links. Do not list the same question twice, even reworded.
 Write plain text without Markdown. Use empty arrays for anything the section does not have.
 ${JSON_FORMAT}`,

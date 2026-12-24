@@ -24,7 +24,7 @@ import { getSettings, settingsPatchSchema, updateSettings } from "./settings.js"
 
 export interface AppDeps {
   db: Db;
-  /** Null when MISTRAL_API_KEY is missing; lessons open with a fixed line and turns return LLM_NOT_CONFIGURED. */
+  /** Null when no LLM key is set; lessons open with a fixed line and turns return LLM_NOT_CONFIGURED. */
   llm: LlmProvider | null;
   /** The built frontend (web/dist) to serve at `/`; omitted in dev, where Vite serves it. */
   webDir?: string;

@@ -11,6 +11,8 @@ export interface CompletionRequest {
   temperature?: number;
   /** Overrides the provider's default timeout, for long outputs. */
   timeoutMs?: number;
+  /** Longest rate-limit wait worth sitting out; keep short while a student waits for a reply. */
+  rateLimitWaitMs?: number;
   /** Short label for usage logs, e.g. "turn" or "extract"; never the content itself. */
   purpose: string;
 }

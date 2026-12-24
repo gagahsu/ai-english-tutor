@@ -3,15 +3,20 @@ import path from "node:path";
 import { createApp } from "./app.js";
 import { loadConfig, loadEnvFile, repoRoot } from "./config.js";
 import { openDatabase } from "./db.js";
-import { createMistralProvider } from "./llm/mistral.js";
+import { createProvider, GEMINI, GROQ, withFallback } from "./llm/openai-compatible.js";
 
 loadEnvFile();
 const config = loadConfig();
 const db = openDatabase(config.databasePath);
 
-const llm = config.mistralApiKey ? createMistralProvider({ apiKey: config.mistralApiKey, model: config.mistralModel }) : null;
+const { groqApiKey, groqModels, geminiApiKey, geminiModel } = config;
+const providers = [
+  ...(groqApiKey ? groqModels.map((model) => createProvider({ vendor: GROQ, apiKey: groqApiKey, model })) : []),
+  ...(geminiApiKey ? [createProvider({ vendor: GEMINI, apiKey: geminiApiKey, model: geminiModel })] : []),
+];
+const llm = providers.length ? withFallback(providers) : null;
 
-if (!llm) console.warn("MISTRAL_API_KEY is not set; the AI teacher is disabled.");
+if (!llm) console.warn("GROQ_API_KEY is not set; the AI teacher is disabled.");
 
 // Serve the built frontend when there is one (npm run build); in dev, Vite serves it on :5173.
 const builtWeb = path.join(repoRoot, "web", "dist");

@@ -59,7 +59,7 @@ export async function generateLesson(db: Db, llm: LlmProvider, request: Generate
     const level = request.level ?? getSettings(db).studentLevel;
     const result = await completeStructured(
       llm,
-      { messages: messages(request, level), maxTokens: 6_000, temperature: 0.7, timeoutMs: 120_000, purpose: "generate" },
+      { messages: messages(request, level), maxTokens: 6_000, temperature: 0.7, timeoutMs: 120_000, rateLimitWaitMs: 65_000, purpose: "generate" },
       handoutSchema,
     );
     if (!result.ok) throw new AppError(502, "GENERATION_FAILED", "AI 這次沒有寫出完整的教材，請再試一次，或把主題寫得更具體。");

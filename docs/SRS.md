@@ -62,7 +62,7 @@ v1.3 變更：教材來源改為 PDF（匯入或由 AI 製作），移除 Notion
 | FR-03 | P0   | 選課後由老師主動開始對話，一次只問一個主要問題。                                       |
 | FR-04 | P0   | 輪流語音：老師播音完成後方可開始學生錄音；手動開始/結束、重錄、文字輸入備援。          |
 | FR-05 | P0   | STT 結果必須可檢視及編輯；不得以未確認的 STT 錯字直接計算文法錯誤。                    |
-| FR-06 | P0   | Mistral API 使用後端代理；支援上下文整理、逾時重試（限次）及明確額度錯誤。             |
+| FR-06 | P0   | LLM API（Groq，可選 Gemini 備援）使用後端代理；支援上下文整理、逾時重試（限次）及明確額度錯誤。             |
 | FR-07 | P0   | 老師使用英文 TTS 朗讀回答，可重播、暫停、停止、控制語速。                              |
 | FR-08 | P0   | balanced 糾錯：只即時糾正阻礙理解的重要錯誤，其餘在課後總結。                          |
 | FR-09 | P0   | 中文協助：可辨識中文求助，提供符合 A2、語意忠實的英文示範，朗讀，請學生跟讀，可跳過。  |
@@ -198,9 +198,9 @@ Notion 原始章節名稱需保留。例如樣本「A2 基礎會話c 3/10」包�
 
 # 7. 系統架構與 API
 
-建議：React + Vite + TypeScript（前端） / Node.js + Express（後端） / SQLite（本機儲存） / Mistral（LLM），並以 LLM Provider Adapter 隔離廠商。
+建議：React + Vite + TypeScript（前端） / Node.js + Express（後端） / SQLite（本機儲存） / Groq（LLM），並以 LLM Provider Adapter 隔離廠商。
 
-> Browser (UI + STT + TTS) ⇄ Node API (config/session/prompt/PDF) ⇄ Mistral LLM
+> Browser (UI + STT + TTS) ⇄ Node API (config/session/prompt/PDF) ⇄ LLM（Groq）
 >
 > ⇅ SQLite（課程、PDF 原檔、對話、設定）
 
@@ -220,7 +220,7 @@ Notion 原始章節名稱需保留。例如樣本「A2 基礎會話c 3/10」包�
 | GET /api/sessions/:id         | 續課與讀取紀錄                                 |
 | GET/PUT /api/settings         | 取得/修改教學與語音設定                        |
 
-所有 API Key（Mistral、Notion）只存伺服器環境變數，禁止在瀏覽器 JavaScript 或匯出教材中出現；後端應限制請求大小、頻率與來源。
+所有 API Key（Groq、Gemini）只存伺服器環境變數，禁止在瀏覽器 JavaScript 或匯出教材中出現；後端應限制請求大小、頻率與來源。
 
 # 8. LLM 輸出協定（建議）
 
@@ -256,7 +256,7 @@ Notion 原始章節名稱需保留。例如樣本「A2 基礎會話c 3/10」包�
 | NFR-01 | 使用者可在 Windows 11 最新 Chrome / Edge 執行；手機為響應式，語音功能以相容性實測為準。 |
 | NFR-02 | 單輪請求需有明確載入狀態、逾時提示與可重新送出的操作。                                  |
 | NFR-03 | 未授權麥克風或 STT 不支援時，可完整使用文字模式完成課程。                               |
-| NFR-04 | 伺服器不暴露 Mistral API Key 與 Notion Token；Notion Integration 僅授予讀取權限；同步內容在前端呈現時跳脫。 |
+| NFR-04 | 伺服器不暴露 LLM API Key 與 Notion Token；Notion Integration 僅授予讀取權限；同步內容在前端呈現時跳脫。 |
 | NFR-05 | 保留可匯出/刪除課程與學習資料的操作；對第三方服務標示傳輸與保存限制。                   |
 | NFR-06 | 集中記錄非敏感錯誤碼、回應耗時與 Token 用量，避免記錄完整私人逐字稿於應用程式日誌。     |
 
@@ -285,7 +285,7 @@ Notion 原始章節名稱需保留。例如樣本「A2 基礎會話c 3/10」包�
 
 - P0-1 資料層：Notion API 同步、課程列表、課程資料模型、SQLite。
 
-- P0-2 教學引擎：Mistral Provider Adapter、老師指令、結構化輸出、課程狀態機。
+- P0-2 教學引擎：LLM Provider Adapter、老師指令、結構化輸出、課程狀態機。
 
 - P0-3 語音介面：STT/TTS、英/中文切換、文字備援、字幕與重播。
 
@@ -297,7 +297,7 @@ Notion 原始章節名稱需保留。例如樣本「A2 基礎會話c 3/10」包�
 
 # 13. 技術風險與待確認事項
 
-- Mistral 免費 API 限制會變動，部署前應以實際帳號的模型清單與 Limits 為準；架構須允許更換供應商。
+- Mistral 已取消免費 API（2026-12 改用 Groq）；各家免費 API 限制會變動，部署前應以實際帳號的模型清單與 Limits 為準；架構須允許更換供應商。
 
 - Web Speech STT 並非所有瀏覽器均完整支援，且可能由瀏覽器供應商於雲端處理；需在目標瀏覽器實測。
 

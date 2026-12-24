@@ -2,11 +2,11 @@
 
 以 PDF 講義作為教材的 AI 英文家教網站：匯入上課用的 PDF，或讓 AI 依主題製作一份，再透過**輪流語音對話**練習英語口說。每份 PDF 就是一堂課，會一直保存，隨時可以重上。
 
-> 專案狀態：P0-1 資料層（PDF 匯入與製作、SQLite、課程 API）、P0-2 教學引擎（Mistral 介接、章節抽取、教師控制器、上課 API）、P0-3 語音介面（網站前端、語音辨識／朗讀、文字備援）與 P0-4 學習資料（課後摘要、續課、上課紀錄、匯出與刪除）已完成；下一步為 P0-5 品質驗收（AT-01～AT-13）。
+> 專案狀態：P0-1 資料層（PDF 匯入與製作、SQLite、課程 API）、P0-2 教學引擎（Groq 介接、章節抽取、教師控制器、上課 API）、P0-3 語音介面（網站前端、語音辨識／朗讀、文字備援）與 P0-4 學習資料（課後摘要、續課、上課紀錄、匯出與刪除）已完成；下一步為 P0-5 品質驗收（AT-01～AT-13）。
 
 ## 開發
 
-需要 Node.js 22。複製 `.env.example` 為 `.env` 並填入 Mistral API Key 後：
+需要 Node.js 22。複製 `.env.example` 為 `.env` 並填入 [Groq API Key](https://console.groq.com/keys)（不是 xAI 的 Grok）後：
 
 ```sh
 npm install
@@ -40,7 +40,7 @@ npm start      # 打開 http://127.0.0.1:3001
 | --- | --- |
 | 前端 | React + Vite + TypeScript |
 | 後端 | Node.js + Express |
-| LLM | Mistral API（可替換模型供應商） |
+| LLM | Groq API（免費額度每個模型每天 100 次，用完自動換下一個模型；可選用 Gemini 備援） |
 | STT | Browser Web Speech API |
 | TTS | Browser SpeechSynthesis |
 | 資料保存 | SQLite |
@@ -64,7 +64,7 @@ npm start      # 打開 http://127.0.0.1:3001
 
 ## 安全原則
 
-- 不將 Mistral API Key 寫入前端程式或提交至 Git。
+- 不將 LLM API Key 寫入前端程式或提交至 Git。
 - 使用 `.env`（排除版本控制）管理敏感設定。
 - 優先以私有儲存庫管理規格和後續課程資料。
 

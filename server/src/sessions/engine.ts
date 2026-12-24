@@ -32,7 +32,7 @@ import { buildSummary } from "./summary.js";
 import { teacherOutputSchema, type TeacherOutput, type TurnInput } from "./types.js";
 import { toProgressView, toSessionListItem, toSessionView, toTurnView } from "./views.js";
 
-const TURN_REQUEST = { maxTokens: 800, temperature: 0.5 };
+const TURN_REQUEST = { maxTokens: 1_500, temperature: 0.5 };
 
 export async function startSession(
   db: Db,

@@ -2,8 +2,9 @@ import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { openDatabase, type Db } from "../src/db.js";
-import { tidy, WARM_UP_PROMPTS } from "../src/lessons/extract.js";
+import { tidy, WARM_UP_PROMPTS, withoutBackgroundBlanks } from "../src/lessons/extract.js";
 import { getLesson, saveExtraction } from "../src/lessons/repository.js";
+import { BACKGROUND_LABEL } from "../src/lessons/sections.js";
 import { FakeLlm, seedLesson } from "./fixtures.js";
 
 let db: Db;
@@ -103,5 +104,27 @@ describe("tidy", () => {
       vocabulary: [{ term: "suitcase", meaningZh: "行李箱" }],
       referenceAnswers: [{ prompt: "What is a stopover?", answer: "A short stay." }],
     });
+  });
+
+  it("asks a printed question directly", () => {
+    const { prompts } = tidy(
+      { kind: "short-talk", source: "pdf" },
+      { prompts: ["Look at the first question. Do you like cats?", "Look at blank 1. What word goes there?"], vocabulary: [], referenceAnswers: [] },
+    );
+    expect(prompts).toEqual(["Do you like cats?", "Look at blank 1. What word goes there?"]);
+  });
+
+  it("does not re-ask the blanks of the passage a comprehension page is about", () => {
+    const content = {
+      prompts: ["Why does Ann like cats?", "Look at blank 1. What word goes there?"],
+      vocabulary: [],
+      referenceAnswers: [{ prompt: "Look at blank 1. What word goes there?", answer: "cat" }],
+    };
+    const background = `${BACKGROUND_LABEL}\nThe best pet is ____.`;
+    expect(withoutBackgroundBlanks({ sourceMarkdown: `Why does Ann like cats?\n${background}` }, content)).toEqual({
+      prompts: ["Why does Ann like cats?"], vocabulary: [], referenceAnswers: [],
+    });
+    expect(withoutBackgroundBlanks({ sourceMarkdown: `Ann likes ____.\n${background}` }, content)).toBe(content);
+    expect(withoutBackgroundBlanks({ sourceMarkdown: "The best pet is ____." }, content)).toBe(content);
   });
 });

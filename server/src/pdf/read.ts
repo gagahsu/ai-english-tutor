@@ -54,7 +54,7 @@ export function toLines(items: TextItem[]): PdfLine[] {
   const lines: PdfLine[] = [];
   let current: (PdfLine & { y: number; right: number }) | null = null;
   const flush = () => {
-    const text = current?.text.replace(/\s+/g, " ").trim();
+    const text = current && unspace(current.text.replace(/\s+/g, " ").trim());
     if (current && text) lines.push({ text, size: current.size });
     current = null;
   };
@@ -75,6 +75,12 @@ export function toLines(items: TextItem[]): PdfLine[] {
   }
   flush();
   return lines;
+}
+
+/** Undoes letter-spacing: "本 課 重 點" is drawn as separate characters, but it is one phrase. */
+function unspace(text: string): string {
+  const parts = text.split(" ");
+  return parts.length >= 4 && parts.every((p) => [...p].length === 1) ? parts.join("") : text;
 }
 
 const invalidPdf = () => new AppError(422, "PDF_INVALID", "無法讀取這個檔案，請確認它是完整的 PDF。");

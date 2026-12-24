@@ -76,7 +76,8 @@ describe("sessions", () => {
       role: "user",
       content: JSON.stringify({ studentSaid: "It was good.", inputMode: "en-US", containsChinese: false, reviewedByStudent: true }),
     });
-    expect(sent.at(-2)).toEqual({ role: "assistant", content: "Hi! How was your week?" });
+    expect(sent.at(-2)).toMatchObject({ role: "assistant" });
+    expect(JSON.parse(sent.at(-2)!.content)).toMatchObject({ teacherReply: "Hi! How was your week?", nextAction: "follow_up", corrections: [] });
   });
 
   it("returns the stored reply for a repeated requestId without calling the LLM again", async () => {

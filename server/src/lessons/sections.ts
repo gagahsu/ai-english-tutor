@@ -19,6 +19,7 @@ const KIND_BY_NAME: Record<string, SectionKind> = {
   vocabulary: "vocabulary",
   conversation: "conversation",
   reading: "reading",
+  readingcomprehension: "reading",
   grammar: "grammar",
   gramma: "grammar",
   expression: "expression",
@@ -34,6 +35,13 @@ const KIND_BY_NAME: Record<string, SectionKind> = {
 // Titles of pages that continue the section before them.
 const CONTINUATIONS = new Set(["practice", "practices", "exercise", "exercises", "questions", "continued", "練習"]);
 
+// Slides around the lesson itself; there is nothing on them to teach.
+const FURNITURE = new Set(["本課重點", "課程大綱", "classoverview", "overview", "agenda", "課程結束", "theend", "thankyou", "謝謝"]);
+// Taught only when the page has something besides this title.
+const EMPTY_CLOSERS = new Set(["reviewandqa", "review", "qa", "homework"]);
+// Everything after this divider repeats earlier pages with the answers filled in.
+const ANSWER_KEYS = new Set(["answerkey", "answerkeys", "answers", "解答", "參考答案", "答案"]);
+
 const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9一-鿿]/g, "");
 
 export function sectionKind(title: string): SectionKind {
@@ -42,6 +50,10 @@ export function sectionKind(title: string): SectionKind {
 
 export const sourceHash = (title: string, source: string) => createHash("sha256").update(`${title}\n${source}`).digest("hex");
 
+/** Mark the teacher-only parts of `sourceMarkdown`; the extraction prompt refers to them. */
+export const ANSWER_KEY_LABEL = "[Answer key]";
+export const BACKGROUND_LABEL = "[Background: the text these questions are about]";
+
 const MAX_COVER_CHARS = 300;
 const MAX_TITLE_CHARS = 60;
 
@@ -49,16 +61,30 @@ const MAX_TITLE_CHARS = 60;
  * Splits a handout into sections by page titles: a page titled "Reading" starts the Reading
  * section, and pages without a title of their own continue the section before them. Unknown
  * titles become `other` sections, so no content is dropped because its name is unknown.
+ *
+ * Pages after an "Answer Key" divider are added to the section they answer, and a comprehension
+ * page gets the text it asks about. Both go into `sourceMarkdown`, which students never receive.
  */
 export function buildSections(input: PdfPage[]): { cover: PdfLine[]; sections: BuiltSection[]; emptyPages: number[] } {
   const pages = withoutRunningHeaders(input);
   const emptyPages = pages.filter((p) => p.lines.length === 0).map((p) => p.number);
-  const groups: { title: string; page: number; body: string[] }[] = [];
+  const groups: { title: string; page: number; body: string[]; answers: string[] }[] = [];
   let cover: PdfLine[] = [];
+  let inAnswerKey = false;
 
   for (const [index, page] of pages.entries()) {
     if (!page.lines.length) continue;
+    const headings = largestLines(page.lines);
+    if (headings.some((h) => FURNITURE.has(h))) continue;
+    if (page.lines.length === 1 && EMPTY_CLOSERS.has(headings[0]!)) continue;
     const title = pageTitle(page.lines);
+    if (groups.length && headings.some((h) => ANSWER_KEYS.has(h))) inAnswerKey = true;
+    if (inAnswerKey) {
+      const lines = page.lines.filter((l) => l !== title && !ANSWER_KEYS.has(normalize(l.text))).map((l) => l.text);
+      const target = groups.find((g) => title && normalize(g.title) === normalize(title.text)) ?? groups.at(-1)!;
+      target.answers.push(...lines);
+      continue;
+    }
     const known = title && sectionKind(title.text) !== "other";
     const length = page.lines.reduce((n, l) => n + l.text.length, 0);
     if (index === 0 && !known && pages.length > 1 && length <= MAX_COVER_CHARS) {
@@ -70,17 +96,31 @@ export function buildSections(input: PdfPage[]): { cover: PdfLine[]; sections: B
     if (last && (!title || normalize(title.text) === normalize(last.title) || CONTINUATIONS.has(normalize(title.text)))) {
       last.body.push(...(title && normalize(title.text) !== normalize(last.title) ? [title.text] : []), ...body);
     } else {
-      groups.push({ title: title?.text ?? "Introduction", page: page.number, body });
+      groups.push({ title: title?.text ?? "Introduction", page: page.number, body, answers: [] });
     }
   }
 
+  const source = (g: (typeof groups)[number]) => [...g.body, ...(g.answers.length ? [ANSWER_KEY_LABEL, ...g.answers] : [])];
+  const passageFor = (g: (typeof groups)[number]) => {
+    const reading = /comprehension/i.test(g.title) && groups.slice(0, groups.indexOf(g)).findLast((r) => sectionKind(r.title) === "reading");
+    return reading ? [BACKGROUND_LABEL, ...source(reading)] : [];
+  };
   const sections = groups
     .filter((g) => g.body.length > 0)
     .map((g, position) => {
-      const sourceMarkdown = g.body.join("\n");
+      const sourceMarkdown = [...source(g), ...passageFor(g)].join("\n");
       return { position, kind: sectionKind(g.title), title: g.title, page: g.page, sourceMarkdown, sourceHash: sourceHash(g.title, sourceMarkdown) };
     });
   return { cover, sections, emptyPages };
+}
+
+/** The normalized text set in the page's largest size, line by line and joined (a title may wrap). */
+function largestLines(lines: PdfLine[]): string[] {
+  // A giant decorative numeral is not a heading.
+  const words = lines.filter((l) => /\p{L}/u.test(l.text));
+  const size = Math.max(...words.map((l) => l.size));
+  const largest = words.filter((l) => l.size === size).map((l) => normalize(l.text));
+  return [...largest, largest.join("")];
 }
 
 /** The page's heading: one known section name, or else a short line clearly larger than the body. */

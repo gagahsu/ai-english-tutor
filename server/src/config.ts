@@ -6,8 +6,12 @@ export const repoRoot = path.resolve(import.meta.dirname, "../..");
 export interface Config {
   port: number;
   databasePath: string;
-  mistralApiKey: string | undefined;
-  mistralModel: string;
+  groqApiKey: string | undefined;
+  /** Tried in order: each model has its own free quota. */
+  groqModels: string[];
+  /** Optional last resort when the Groq quota runs out. */
+  geminiApiKey: string | undefined;
+  geminiModel: string;
 }
 
 /** Loads the repo-root .env into process.env without overriding variables that are already set. */
@@ -20,8 +24,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     port: Number(env.PORT ?? 3001),
     databasePath: databasePath === ":memory:" ? databasePath : path.resolve(repoRoot, databasePath),
-    mistralApiKey: env.MISTRAL_API_KEY || undefined,
-    // The free tier has no quota for mistral-small/medium on some accounts; ministral-14b does.
-    mistralModel: env.MISTRAL_MODEL || "ministral-14b-latest",
+    groqApiKey: env.GROQ_API_KEY || undefined,
+    groqModels: (env.GROQ_MODELS || "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b")
+      .split(",")
+      .map((m) => m.trim())
+      .filter(Boolean),
+    geminiApiKey: env.GEMINI_API_KEY || undefined,
+    geminiModel: env.GEMINI_MODEL || "gemini-3.5-flash-lite",
   };
 }
