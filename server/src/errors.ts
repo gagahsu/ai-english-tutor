@@ -36,6 +36,18 @@ export const llmUnreachable = () =>
 export const llmError = (status: number) =>
   new AppError(502, "LLM_ERROR", `AI 老師服務回傳錯誤（${status}），請稍後再試；你的回答已保留。`);
 
+// Shown after "這次改用瀏覽器的辨識結果：", since the browser's own transcript is the fallback.
+export const sttNotConfigured = () => new AppError(503, "STT_NOT_CONFIGURED", "尚未在 .env 設定 GROQ_API_KEY。");
+
+export const sttRateLimited = () => new AppError(429, "STT_RATE_LIMIT", "Groq 語音辨識的免費額度暫時用完。");
+
+export const sttUnauthorized = () =>
+  new AppError(502, "STT_UNAUTHORIZED", "Groq API Key 無效或已撤銷，請更新 .env 的 GROQ_API_KEY。");
+
+export const sttUnreachable = () => new AppError(503, "STT_UNREACHABLE", "暫時連不上 Groq 語音辨識。");
+
+export const sttError = (status: number) => new AppError(502, "STT_ERROR", `Groq 語音辨識回傳錯誤（${status}）。`);
+
 export function fromNotionError(err: unknown): AppError {
   if (err instanceof AppError) return err;
   if (isNotionClientError(err)) {

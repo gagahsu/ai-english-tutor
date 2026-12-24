@@ -36,6 +36,9 @@ export function useClassroom(lessonId: string) {
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [stopping, setStopping] = useState(false);
+  /** Whether the server can transcribe English more accurately than the browser. */
+  const [accurateStt, setAccurateStt] = useState(false);
+  const [sttNotice, setSttNotice] = useState<string | null>(null);
   const [voice, dispatch] = useReducer(voiceReducer, stt.supported, initialVoiceState);
 
   const recording = useRef<SttRecording | null>(null);
@@ -55,16 +58,18 @@ export function useClassroom(lessonId: string) {
     let cancelled = false;
     (async () => {
       try {
-        const [loaded, loadedSettings, llm, past] = await Promise.all([
+        const [loaded, loadedSettings, llm, past, sttStatus] = await Promise.all([
           api.getLesson(lessonId),
           api.getSettings(),
           api.llmStatus(),
           api.listSessions(lessonId).catch(() => []),
+          api.sttStatus().catch(() => ({ configured: false })),
         ]);
         if (cancelled) return;
         setSettings(loadedSettings);
         setLesson(loaded);
         setHistory(past);
+        setAccurateStt(sttStatus.configured);
         const needsExtraction = loaded.sections.some((s) => s.extractionStatus === "pending" || s.extractionStatus === "failed");
         if (needsExtraction && llm.configured) {
           setPhase("preparing");
@@ -228,6 +233,7 @@ export function useClassroom(lessonId: string) {
     if (!canListen(voiceRef.current)) return;
     dispatch({ type: "LISTEN" });
     setStopping(false);
+    setSttNotice(null);
     draftLanguage.current = lang;
     recording.current = stt.start(lang, {
       onInterim: (text) => dispatch({ type: "STT_INTERIM", text }),
@@ -238,9 +244,10 @@ export function useClassroom(lessonId: string) {
         setStopping(false);
         dispatch({ type: "STT_ENDED" });
       },
-    });
+      onFallback: (reason) => setSttNotice(`這次用的是瀏覽器的辨識結果，可能較不準：${reason}`),
+    }, accurateStt ? sessionRef.current?.id : undefined);
     },
-    [language, stt],
+    [language, stt, accurateStt],
   );
 
   const stopListening = useCallback(() => {
@@ -316,6 +323,8 @@ export function useClassroom(lessonId: string) {
     speakingTurnId,
     paused,
     stopping,
+    accurateStt,
+    sttNotice,
     sttSupported: stt.supported,
     ttsSupported: tts.supported,
     start,

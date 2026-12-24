@@ -20,6 +20,12 @@ npm start      # 打開 http://127.0.0.1:3001
 
 語音功能請用 Windows 上的 Chrome 或 Edge，並允許麥克風；可先到「設定與裝置檢查」測試麥克風與英文語音。沒有麥克風或語音時，全程可改用打字上課。
 
+### 提高英文辨識準確度（建議）
+
+瀏覽器內建的辨識常把短句聽成近音字（例如 my cat → my text）。到 [Groq Console](https://console.groq.com/keys) 免費申請 API Key，填入 `.env` 的 `GROQ_API_KEY` 後重新啟動，按「結束錄音」時就會改用 Whisper 並參考老師的問題重新辨識英文。額度用完或連線失敗時，會自動改用瀏覽器的結果。中文仍使用瀏覽器辨識。
+
+啟用後，英文回答的錄音、老師的問題與章節字彙會傳給 Groq；本網站不保存錄音。
+
 ## 產品目標
 
 - 透過 Notion API 直接同步 Notion 英文課教材，依課程段落進行教學。
@@ -40,7 +46,7 @@ npm start      # 打開 http://127.0.0.1:3001
 | 前端 | React + Vite + TypeScript |
 | 後端 | Node.js + Express |
 | LLM | Mistral API（可替換模型供應商） |
-| STT | Browser Web Speech API |
+| STT | Browser Web Speech API；英文另以 Groq Whisper 提高準確度（選用） |
 | TTS | Browser SpeechSynthesis |
 | 資料保存 | SQLite |
 | 教材來源 | Notion API（Internal Integration，唯讀）；HTML / Markdown 匯入為 P1 備援 |

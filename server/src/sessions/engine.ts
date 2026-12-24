@@ -329,6 +329,17 @@ export function sessionView(db: Db, sessionId: string) {
   return toSessionView(session, lesson, listTurns(db, sessionId), listFeedback(db, sessionId));
 }
 
+/** What the student is probably about to say: the section's vocabulary and the teacher's last line. */
+export function listeningHint(db: Db, sessionId: string): string {
+  const session = getSession(db, sessionId);
+  if (!session) throw sessionNotFound();
+  const section = getLesson(db, session.lessonId)?.sections.find((s) => s.id === session.progress.sectionId);
+  const lastLine = listTurns(db, sessionId).findLast((t) => t.role === "teacher")?.teacherText ?? "";
+  // The teacher's line goes last: Whisper weighs the end of the prompt most.
+  const words = section?.vocabulary.map((v) => v.term).join(", ").slice(0, 300);
+  return [words && `${words}.`, lastLine].filter(Boolean).join(" ");
+}
+
 function exchangeView(db: Db, sessionId: string, exchange: NonNullable<ReturnType<typeof findExchange>>) {
   const session = getSession(db, sessionId)!;
   const feedback = listFeedback(db, sessionId);

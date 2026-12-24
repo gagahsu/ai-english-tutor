@@ -1,7 +1,7 @@
 import type { SttLanguage } from "../api";
 
-// Speech-to-text through the browser's SpeechRecognition (Chrome/Edge). Audio never reaches our
-// server and is not stored; the browser vendor may process it in the cloud (shown in the UI).
+// Speech-to-text through the browser's SpeechRecognition (Chrome/Edge); the browser vendor may
+// process the audio in the cloud (shown in the UI). hybridStt.ts adds Whisper on top for English.
 
 export interface SttHandlers {
   /** Not-yet-final words, for live display only. */
@@ -11,6 +11,8 @@ export interface SttHandlers {
   /** A SpeechRecognition error code, e.g. "not-allowed", "no-speech", "network". */
   onError(code: string): void;
   onEnd(): void;
+  /** The more accurate transcription failed and the browser's text was kept; zh-TW reason. */
+  onFallback?(reason: string): void;
 }
 
 export interface SttRecording {
@@ -22,7 +24,8 @@ export interface SttRecording {
 
 export interface SttEngine {
   readonly supported: boolean;
-  start(language: SttLanguage, handlers: SttHandlers): SttRecording;
+  /** With a sessionId, English is also transcribed by the server, using the lesson as context. */
+  start(language: SttLanguage, handlers: SttHandlers, sessionId?: string): SttRecording;
 }
 
 interface RecognitionResult {

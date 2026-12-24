@@ -9,8 +9,10 @@ export function SettingsPage() {
   const { api, stt, tts } = useDeps();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [accurateStt, setAccurateStt] = useState<boolean | null>(null);
 
   useEffect(() => {
+    api.sttStatus().then((s) => setAccurateStt(s.configured), () => {});
     api.getSettings().then(setSettings, (err) => setMessage(err instanceof ApiError ? err.message : "無法載入設定。"));
   }, [api]);
 
@@ -78,6 +80,12 @@ export function SettingsPage() {
           語音辨識：
           {stt.supported ? "這個瀏覽器支援（英文／中文需手動切換）。" : "這個瀏覽器不支援，上課時請用打字回答；建議改用 Chrome 或 Edge。"}
         </p>
+        {accurateStt !== null && (
+          <p>
+            英文高準確度辨識（Groq Whisper）：
+            {accurateStt ? "已啟用，按「結束錄音」後會重新辨識一次。" : "未啟用。在 .env 設定 GROQ_API_KEY（可免費申請）後重新啟動網站，英文辨識會更準確。"}
+          </p>
+        )}
         <VoiceCheck rate={settings?.speechRate ?? 1} supported={tts.supported} />
       </section>
 
@@ -86,8 +94,9 @@ export function SettingsPage() {
       <section className="privacy">
         <h2>隱私與資料傳輸</h2>
         <ul>
-          <li>網站不會錄下或保存你的聲音，只保存文字回答與糾錯紀錄。</li>
+          <li>網站不會保存你的聲音，只保存文字回答與糾錯紀錄。</li>
           <li>語音辨識由瀏覽器提供；Chrome 會傳到 Google、Edge 會傳到 Microsoft 的雲端辨識。</li>
+          <li>啟用高準確度辨識時，英文回答的錄音、老師當下的問題與章節字彙會傳給 Groq；本網站辨識完即丟棄錄音。</li>
           <li>你的文字回答與課程教材（含 Notion 筆記裡的個人內容）會傳給 Mistral 產生老師回覆。</li>
           <li>API 金鑰只存在伺服器，不會出現在瀏覽器。</li>
         </ul>

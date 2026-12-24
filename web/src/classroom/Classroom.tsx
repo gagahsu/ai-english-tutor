@@ -349,6 +349,11 @@ function ControlBar({ c }: { c: ClassroomState }) {
               void c.submit();
             }}
           >
+            {speechDraft && c.sttNotice && (
+              <p className="hint" role="status">
+                {c.sttNotice}
+              </p>
+            )}
             <label htmlFor="answer" className={speechDraft ? "" : "sr-only"}>
               {speechDraft ? "辨識結果（可以修改後再送出）" : "打字回答"}
             </label>
@@ -445,7 +450,8 @@ function NotesPanel({ c }: { c: ClassroomState }) {
         </>
       )}
       <p className="privacy">
-        隱私：不會錄下或保存你的聲音。語音辨識由瀏覽器處理（Chrome/Edge 可能傳到 Google 或 Microsoft 雲端）；你的文字回答與這堂課的教材會傳給 Mistral 產生老師回覆。
+        隱私：不會保存你的聲音。語音辨識由瀏覽器處理（Chrome/Edge 可能傳到 Google 或 Microsoft 雲端）
+        {c.accurateStt && "；英文回答的錄音還會連同老師的問題與字彙傳給 Groq 辨識，辨識完即丟棄，本網站不留存"}；你的文字回答與這堂課的教材會傳給 Mistral 產生老師回覆。
       </p>
     </aside>
   );

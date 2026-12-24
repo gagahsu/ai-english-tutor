@@ -10,6 +10,7 @@ export interface Config {
   notionLessonsDatabaseId: string | undefined;
   mistralApiKey: string | undefined;
   mistralModel: string;
+  groqApiKey: string | undefined;
 }
 
 /** Loads the repo-root .env into process.env without overriding variables that are already set. */
@@ -27,5 +28,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mistralApiKey: env.MISTRAL_API_KEY || undefined,
     // The free tier has no quota for mistral-small/medium on some accounts; ministral-14b does.
     mistralModel: env.MISTRAL_MODEL || "ministral-14b-latest",
+    groqApiKey: env.GROQ_API_KEY || undefined,
   };
 }

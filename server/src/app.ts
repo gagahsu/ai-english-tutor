@@ -1,7 +1,7 @@
 import express, { type ErrorRequestHandler } from "express";
 import { ZodError } from "zod";
 import type { Db } from "./db.js";
-import { AppError, llmNotConfigured, notionNotConfigured } from "./errors.js";
+import { AppError, llmNotConfigured, notionNotConfigured, sttNotConfigured } from "./errors.js";
 import { extractLesson, extractRequestSchema } from "./lessons/extract.js";
 import {
   getLesson,
@@ -16,10 +16,11 @@ import { sectionContentSchema } from "./lessons/types.js";
 import { toStudentLesson, toStudentLessonSummary } from "./lessons/views.js";
 import type { LlmProvider } from "./llm/provider.js";
 import type { NotionGateway } from "./notion/gateway.js";
-import { exportLearningData, finishSession, sessionList, sessionView, startSession, submitTurn } from "./sessions/engine.js";
+import { exportLearningData, finishSession, listeningHint, sessionList, sessionView, startSession, submitTurn } from "./sessions/engine.js";
 import { deleteSessions } from "./sessions/repository.js";
 import { createSessionSchema, turnInputSchema } from "./sessions/types.js";
 import { getSettings, settingsPatchSchema, updateSettings } from "./settings.js";
+import type { SttProvider } from "./stt/provider.js";
 
 export interface AppDeps {
   db: Db;
@@ -27,11 +28,13 @@ export interface AppDeps {
   notion: { gateway: NotionGateway; databaseId: string } | null;
   /** Null when MISTRAL_API_KEY is missing; lessons open with a fixed line and turns return LLM_NOT_CONFIGURED. */
   llm: LlmProvider | null;
+  /** Null or omitted when GROQ_API_KEY is missing; the browser's own speech recognition is used alone. */
+  stt?: SttProvider | null;
   /** The built frontend (web/dist) to serve at `/`; omitted in dev, where Vite serves it. */
   webDir?: string;
 }
 
-export function createApp({ db, notion, llm, webDir }: AppDeps) {
+export function createApp({ db, notion, llm, stt = null, webDir }: AppDeps) {
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "100kb" }));
@@ -61,6 +64,10 @@ export function createApp({ db, notion, llm, webDir }: AppDeps) {
 
   app.get("/api/llm/status", (_req, res) => {
     res.json(llm ? { configured: true, model: llm.model } : { configured: false, error: toBody(llmNotConfigured()).error });
+  });
+
+  app.get("/api/stt/status", (_req, res) => {
+    res.json(stt ? { configured: true } : { configured: false, error: toBody(sttNotConfigured()).error });
   });
 
   app.post("/api/lessons/sync", async (_req, res) => {
@@ -128,6 +135,14 @@ export function createApp({ db, notion, llm, webDir }: AppDeps) {
 
   app.post("/api/sessions/:id/turns", async (req, res) => {
     res.json(await submitTurn(db, llm, req.params.id, turnInputSchema.parse(req.body)));
+  });
+
+  // Transcribes one recorded English answer. The audio stays in memory for this request only.
+  app.post("/api/sessions/:id/transcribe", express.raw({ type: "audio/*", limit: "10mb" }), async (req, res) => {
+    if (!stt) throw sttNotConfigured();
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw new AppError(400, "INVALID_REQUEST", "沒有收到錄音。");
+    const hint = listeningHint(db, req.params.id);
+    res.json(await stt.transcribe({ audio: req.body, mimeType: req.get("content-type")!, hint }));
   });
 
   app.post("/api/sessions/:id/finish", async (req, res) => {

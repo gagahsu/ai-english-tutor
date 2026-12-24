@@ -123,6 +123,8 @@ v1.2 變更：依實際 Notion 頁面結構，改為「整頁教材僅存後端�
 
 - STT 最初採用瀏覽器 SpeechRecognition，提供 en-US / zh-TW 明確切換；不可假設所有瀏覽器支援自動中英混合辨識。
 
+- 設定 `GROQ_API_KEY` 時，英文錄音於結束後另由後端轉送 Groq Whisper 辨識，並以老師當下的問題與章節字彙作為提示；失敗、逾時或額度用完時採用瀏覽器的結果並告知使用者。錄音只在記憶體中處理，不落地保存。中文維持瀏覽器辨識。
+
 - TTS 使用 speechSynthesis；選擇英文聲線，語速 1.0；voice 不可用時顯示文字且允許繼續。
 
 - 老師播音時停用錄音，避免回音；使用者明確按下開始或重播才觸發相應動作。
@@ -200,11 +202,13 @@ Notion 原始章節名稱需保留。例如樣本「A2 基礎會話c 3/10」包�
 | GET /api/lessons/:id          | 讀取教材與章節（只輸出 §6.4 白名單欄位）       |
 | POST /api/sessions            | 開始課程、載入設定與進度                       |
 | POST /api/sessions/:id/turns  | 提交已確認逐字稿，取得老師回覆、糾錯與下一步   |
+| POST /api/sessions/:id/transcribe | 以 Groq Whisper 辨識一段英文錄音（不保存錄音） |
+| GET /api/stt/status           | 檢查是否已設定高準確度英文辨識                 |
 | POST /api/sessions/:id/finish | 結束課程並產生課後回顧                         |
 | GET /api/sessions/:id         | 續課與讀取紀錄                                 |
 | GET/PUT /api/settings         | 取得/修改教學與語音設定                        |
 
-所有 API Key（Mistral、Notion）只存伺服器環境變數，禁止在瀏覽器 JavaScript 或匯出教材中出現；後端應限制請求大小、頻率與來源。
+所有 API Key（Mistral、Notion、Groq）只存伺服器環境變數，禁止在瀏覽器 JavaScript 或匯出教材中出現；後端應限制請求大小、頻率與來源。
 
 # 8. LLM 輸出協定（建議）
 

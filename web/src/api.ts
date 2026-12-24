@@ -152,13 +152,16 @@ export class ApiError extends Error {
 
 const TURN_TIMEOUT_MS = 60_000;
 
+/** Whisper normally answers within a second; past this the browser's own text is used instead. */
+const TRANSCRIBE_TIMEOUT_MS = 14_000;
+
 async function request<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined ? undefined : { "Content-Type": body instanceof Blob ? body.type : "application/json" },
+      body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
       signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
     });
   } catch (err) {
@@ -178,6 +181,7 @@ async function request<T>(method: string, path: string, body?: unknown, timeoutM
 export const api = {
   notionStatus: () => request<ServiceStatus>("GET", "/api/notion/status"),
   llmStatus: () => request<ServiceStatus>("GET", "/api/llm/status"),
+  sttStatus: () => request<ServiceStatus>("GET", "/api/stt/status"),
   listLessons: () => request<{ lessons: LessonSummary[] }>("GET", "/api/lessons").then((r) => r.lessons),
   getLesson: (id: string) => request<Lesson>("GET", `/api/lessons/${encodeURIComponent(id)}`),
   syncLessons: () => request<SyncResult>("POST", "/api/lessons/sync"),
@@ -194,6 +198,10 @@ export const api = {
   finishSession: (id: string) => request<Session>("POST", `/api/sessions/${encodeURIComponent(id)}/finish`),
   deleteSession: (id: string) => request<null>("DELETE", `/api/sessions/${encodeURIComponent(id)}`),
   deleteAllSessions: () => request<{ deleted: number }>("DELETE", "/api/sessions?confirm=all"),
+  transcribe: (sessionId: string, audio: Blob) =>
+    request<{ text: string }>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/transcribe`, audio, TRANSCRIBE_TIMEOUT_MS).then(
+      (r) => r.text,
+    ),
   submitTurn: (
     sessionId: string,
     turn: { requestId: string; text: string; inputLanguage: SttLanguage; verifiedByStudent: boolean },
