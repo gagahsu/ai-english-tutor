@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { api } from "./api";
 import { createBrowserStt, type SttEngine } from "./voice/stt";
+import { createStt } from "./voice/whisperStt";
 import { createBrowserTts, type TtsEngine } from "./voice/tts";
 
 /** Everything with side effects the UI talks to; tests provide fakes. */
@@ -13,7 +14,7 @@ export interface Deps {
 const DepsContext = createContext<Deps | null>(null);
 
 export function DepsProvider({ deps, children }: { deps?: Deps; children: ReactNode }) {
-  const value = useMemo(() => deps ?? { api, stt: createBrowserStt(), tts: createBrowserTts() }, [deps]);
+  const value = useMemo(() => deps ?? { api, stt: createStt(api, createBrowserStt()), tts: createBrowserTts() }, [deps]);
   return <DepsContext.Provider value={value}>{children}</DepsContext.Provider>;
 }
 

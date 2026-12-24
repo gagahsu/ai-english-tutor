@@ -20,6 +20,8 @@ npm start      # 打開 http://127.0.0.1:3001
 
 語音功能請用 Windows 上的 Chrome 或 Edge，並允許麥克風；可先到「設定與裝置檢查」測試麥克風與英文語音。沒有麥克風或語音時，全程可改用打字上課。
 
+覺得瀏覽器辨識不準時，可以改用自己電腦上的 Whisper，見[本機 Whisper 設定（Windows）](docs/whisper-windows.md)。
+
 ## 產品目標
 
 - 透過 Notion API 直接同步 Notion 英文課教材，依課程段落進行教學。
@@ -40,7 +42,7 @@ npm start      # 打開 http://127.0.0.1:3001
 | 前端 | React + Vite + TypeScript |
 | 後端 | Node.js + Express |
 | LLM | Mistral API（可替換模型供應商） |
-| STT | Browser Web Speech API |
+| STT | 本機 Whisper（whisper.cpp，選用）；未設定時用 Browser Web Speech API |
 | TTS | Browser SpeechSynthesis |
 | 資料保存 | SQLite |
 | 教材來源 | Notion API（Internal Integration，唯讀）；HTML / Markdown 匯入為 P1 備援 |

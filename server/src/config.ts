@@ -10,6 +10,8 @@ export interface Config {
   notionLessonsDatabaseId: string | undefined;
   mistralApiKey: string | undefined;
   mistralModel: string;
+  /** A running whisper.cpp server; without it the browser does speech recognition. */
+  whisperUrl: string | undefined;
 }
 
 /** Loads the repo-root .env into process.env without overriding variables that are already set. */
@@ -27,5 +29,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mistralApiKey: env.MISTRAL_API_KEY || undefined,
     // The free tier has no quota for mistral-small/medium on some accounts; ministral-14b does.
     mistralModel: env.MISTRAL_MODEL || "ministral-14b-latest",
+    whisperUrl: env.WHISPER_URL || undefined,
   };
 }

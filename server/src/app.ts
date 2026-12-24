@@ -1,7 +1,7 @@
 import express, { type ErrorRequestHandler } from "express";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import type { Db } from "./db.js";
-import { AppError, llmNotConfigured, notionNotConfigured } from "./errors.js";
+import { AppError, llmNotConfigured, notionNotConfigured, sttNotConfigured } from "./errors.js";
 import { extractLesson, extractRequestSchema } from "./lessons/extract.js";
 import {
   getLesson,
@@ -19,6 +19,7 @@ import type { NotionGateway } from "./notion/gateway.js";
 import { exportLearningData, finishSession, sessionList, sessionView, startSession, submitTurn } from "./sessions/engine.js";
 import { deleteSessions } from "./sessions/repository.js";
 import { createSessionSchema, turnInputSchema } from "./sessions/types.js";
+import type { SttProvider } from "./stt/provider.js";
 import { getSettings, settingsPatchSchema, updateSettings } from "./settings.js";
 
 export interface AppDeps {
@@ -27,11 +28,13 @@ export interface AppDeps {
   notion: { gateway: NotionGateway; databaseId: string } | null;
   /** Null when MISTRAL_API_KEY is missing; lessons open with a fixed line and turns return LLM_NOT_CONFIGURED. */
   llm: LlmProvider | null;
+  /** Null or omitted when WHISPER_URL is missing; the browser then does speech recognition. */
+  stt?: SttProvider | null;
   /** The built frontend (web/dist) to serve at `/`; omitted in dev, where Vite serves it. */
   webDir?: string;
 }
 
-export function createApp({ db, notion, llm, webDir }: AppDeps) {
+export function createApp({ db, notion, llm, stt = null, webDir }: AppDeps) {
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "100kb" }));
@@ -61,6 +64,21 @@ export function createApp({ db, notion, llm, webDir }: AppDeps) {
 
   app.get("/api/llm/status", (_req, res) => {
     res.json(llm ? { configured: true, model: llm.model } : { configured: false, error: toBody(llmNotConfigured()).error });
+  });
+
+  app.get("/api/stt/status", async (_req, res) => {
+    res.json({ configured: !!stt, ok: !!stt && (await stt.ready()) });
+  });
+
+  // The recording is held in memory for this request only; it is never written to disk or the log.
+  app.post("/api/stt/transcribe", express.raw({ type: "audio/wav", limit: MAX_RECORDING_BYTES }), async (req, res) => {
+    if (!stt) throw sttNotConfigured();
+    const { language, lessonId } = transcribeQuerySchema.parse(req.query);
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new AppError(400, "NO_AUDIO", "沒有收到錄音。");
+    const lesson = lessonId ? getLesson(db, lessonId) : null;
+    // Only the student-visible vocabulary: prompting with the answer key would bias what is "heard".
+    const vocabulary = lesson ? toStudentLesson(lesson).sections.flatMap((s) => s.vocabulary.map((v) => v.term)) : [];
+    res.json({ text: await stt.transcribe({ audio: req.body, language, vocabulary }) });
   });
 
   app.post("/api/lessons/sync", async (_req, res) => {
@@ -172,6 +190,13 @@ export function createApp({ db, notion, llm, webDir }: AppDeps) {
   app.use(errorHandler);
   return app;
 }
+
+// About 5 minutes of 16 kHz mono 16-bit audio.
+const MAX_RECORDING_BYTES = "10mb";
+const transcribeQuerySchema = z.object({
+  language: z.enum(["en-US", "zh-TW"]),
+  lessonId: z.string().min(1).optional(),
+});
 
 const lessonNotFound = () => new AppError(404, "LESSON_NOT_FOUND", "找不到這堂課。");
 const sectionNotFound = () => new AppError(404, "SECTION_NOT_FOUND", "找不到這個章節。");

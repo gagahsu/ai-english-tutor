@@ -40,6 +40,9 @@ class FakeTts implements TtsEngine {
 
 class FakeStt implements SttEngine {
   supported = true;
+  engine: SttEngine["engine"] = "browser";
+  whisperConfigured = false;
+  check = async () => ({ whisperConfigured: this.whisperConfigured });
   languages: string[] = [];
   handlers: SttHandlers | null = null;
   start(language: "en-US" | "zh-TW", handlers: SttHandlers) {
@@ -174,6 +177,31 @@ const status = () => document.querySelector(".status")!.textContent;
 const micButton = () => screen.getByRole("button", { name: /開始回答|重錄/ });
 
 describe("classroom", () => {
+  it("shows which speech engine is used, and says so when Whisper is down", async () => {
+    stt.whisperConfigured = true;
+    render(
+      <DepsProvider deps={{ api, stt, tts }}>
+        <Classroom lessonId="l1" />
+      </DepsProvider>,
+    );
+    expect(await screen.findByText(/本機 Whisper 沒有在執行/)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "開始上課" }));
+    expect(await screen.findByText("辨識：瀏覽器")).toBeTruthy();
+  });
+
+  it("switches to the browser engine when Whisper dies mid-lesson, without ending the lesson", async () => {
+    stt.engine = "whisper";
+    const user = await openClass();
+    await tts.finish();
+    expect(screen.getByText("辨識：本機 Whisper")).toBeTruthy();
+    await user.click(micButton());
+    stt.engine = "browser";
+    stt.error("whisper-fallback");
+    expect(screen.getByRole("alert").textContent).toContain("已改用瀏覽器辨識");
+    expect(screen.getByText("辨識：瀏覽器")).toBeTruthy();
+    expect(micButton()).toHaveProperty("disabled", false);
+  });
+
   it("opens with the teacher speaking and locks the microphone until she is done (AT-02, FR-04)", async () => {
     await openClass();
     expect(api.startSession).toHaveBeenCalledWith("l1", "wu");

@@ -36,6 +36,14 @@ export const llmUnreachable = () =>
 export const llmError = (status: number) =>
   new AppError(502, "LLM_ERROR", `AI 老師服務回傳錯誤（${status}），請稍後再試；你的回答已保留。`);
 
+export const sttNotConfigured = () =>
+  new AppError(503, "STT_NOT_CONFIGURED", "尚未設定本機 Whisper：請在 .env 設定 WHISPER_URL。");
+
+export const sttUnreachable = () =>
+  new AppError(503, "STT_UNREACHABLE", "本機 Whisper 沒有回應，請確認 whisper-server 有在執行。");
+
+export const sttFailed = () => new AppError(502, "STT_FAILED", "本機 Whisper 無法辨識這段錄音，請再錄一次。");
+
 export function fromNotionError(err: unknown): AppError {
   if (err instanceof AppError) return err;
   if (isNotionClientError(err)) {

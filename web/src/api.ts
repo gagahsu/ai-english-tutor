@@ -151,15 +151,18 @@ export class ApiError extends Error {
 }
 
 const TURN_TIMEOUT_MS = 60_000;
+/** A little longer than the server waits for Whisper, so its clearer error arrives first. */
+const TRANSCRIBE_TIMEOUT_MS = 65_000;
 
-async function request<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
+  const signals = [timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined, signal].filter((s) => s !== undefined);
   let res: Response;
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
+      headers: body === undefined ? undefined : { "Content-Type": body instanceof Blob ? body.type : "application/json" },
+      body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
+      signal: signals.length ? AbortSignal.any(signals) : undefined,
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") {
@@ -178,6 +181,15 @@ async function request<T>(method: string, path: string, body?: unknown, timeoutM
 export const api = {
   notionStatus: () => request<ServiceStatus>("GET", "/api/notion/status"),
   llmStatus: () => request<ServiceStatus>("GET", "/api/llm/status"),
+  sttStatus: () => request<{ configured: boolean; ok: boolean }>("GET", "/api/stt/status"),
+  transcribe: (wav: Blob, language: SttLanguage, lessonId?: string, signal?: AbortSignal) =>
+    request<{ text: string }>(
+      "POST",
+      `/api/stt/transcribe?${new URLSearchParams({ language, ...(lessonId ? { lessonId } : {}) })}`,
+      wav,
+      TRANSCRIBE_TIMEOUT_MS,
+      signal,
+    ).then((r) => r.text),
   listLessons: () => request<{ lessons: LessonSummary[] }>("GET", "/api/lessons").then((r) => r.lessons),
   getLesson: (id: string) => request<Lesson>("GET", `/api/lessons/${encodeURIComponent(id)}`),
   syncLessons: () => request<SyncResult>("POST", "/api/lessons/sync"),

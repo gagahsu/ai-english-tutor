@@ -181,6 +181,12 @@ function sttError(s: VoiceState, code: string): VoiceState {
       return fail(s, "MIC_DENIED", "找不到可用的麥克風，請檢查裝置，或直接打字回答。");
     case "network":
       return fail(s, "NETWORK_ERROR", "語音辨識服務連不上（瀏覽器的辨識需要網路），請再試一次或打字回答。");
+    case "whisper-fallback":
+      return fail(s, "NETWORK_ERROR", "本機 Whisper 沒有回應，已改用瀏覽器辨識（聲音可能傳到瀏覽器廠商的雲端）。請再錄一次，或直接打字回答。");
+    case "whisper-unavailable":
+      return fail(s, "NETWORK_ERROR", "本機 Whisper 沒有回應，請確認 whisper-server 有在執行後再錄一次，或直接打字回答。");
+    case "whisper-failed":
+      return fail(s, "NETWORK_ERROR", "這段錄音沒有辨識完成，請再錄一次，或直接打字回答。");
     case "language-not-supported":
       return fail(s, "STT_UNSUPPORTED", "這個瀏覽器不支援目前選的辨識語言，請切換語言或打字回答。");
     case "no-speech":

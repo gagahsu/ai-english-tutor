@@ -336,10 +336,14 @@ function ControlBar({ c }: { c: ClassroomState }) {
                 {listening ? (c.stopping ? "辨識中…" : "■ 結束錄音") : speechDraft ? "🎤 重錄" : "🎤 開始回答"}
               </button>
             )}
+            {c.sttEngine && voice.sttAvailable && (
+              <span className="hint">{c.sttEngine === "whisper" ? "辨識：本機 Whisper" : "辨識：瀏覽器"}</span>
+            )}
           </div>
           {listening && (
             <p className="interim" aria-live="polite">
-              {[voice.draft, voice.interim].filter(Boolean).join(" ") || "請開始說話…"}
+              {[voice.draft, voice.interim].filter(Boolean).join(" ") ||
+                (!c.micOpen ? "正在開啟麥克風…" : c.sttEngine === "whisper" ? "請開始說話…按「結束錄音」後才會顯示文字" : "請開始說話…")}
             </p>
           )}
           <form

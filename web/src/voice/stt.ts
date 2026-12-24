@@ -1,14 +1,16 @@
 import type { SttLanguage } from "../api";
 
-// Speech-to-text through the browser's SpeechRecognition (Chrome/Edge). Audio never reaches our
+// The speech-to-text interface, and its browser SpeechRecognition engine (Chrome/Edge). This engine's audio never reaches our
 // server and is not stored; the browser vendor may process it in the cloud (shown in the UI).
 
 export interface SttHandlers {
+  /** The microphone is open; anything said earlier is not heard. */
+  onStart?(): void;
   /** Not-yet-final words, for live display only. */
   onInterim(text: string): void;
   /** All final text recognised so far in this recording. */
   onFinal(text: string): void;
-  /** A SpeechRecognition error code, e.g. "not-allowed", "no-speech", "network". */
+  /** A SpeechRecognition error code, e.g. "not-allowed", "no-speech", or a "whisper-*" one. */
   onError(code: string): void;
   onEnd(): void;
 }
@@ -22,7 +24,12 @@ export interface SttRecording {
 
 export interface SttEngine {
   readonly supported: boolean;
-  start(language: SttLanguage, handlers: SttHandlers): SttRecording;
+  /** What the next recording will use: the user's own Whisper, the browser, or nothing. */
+  readonly engine: "whisper" | "browser" | null;
+  /** Finds out whether Whisper is running; updates `engine`. */
+  check(): Promise<{ whisperConfigured: boolean }>;
+  /** The lesson supplies vocabulary hints where the engine can use them. */
+  start(language: SttLanguage, handlers: SttHandlers, lessonId?: string): SttRecording;
 }
 
 interface RecognitionResult {
@@ -36,6 +43,7 @@ interface RecognitionLike {
   maxAlternatives: number;
   onresult: ((e: { results: ArrayLike<RecognitionResult> }) => void) | null;
   onerror: ((e: { error: string }) => void) | null;
+  onstart: (() => void) | null;
   onend: (() => void) | null;
   start(): void;
   stop(): void;
@@ -48,6 +56,8 @@ export function createBrowserStt(win: Window = window): SttEngine {
   const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
   return {
     supported: !!Ctor,
+    engine: Ctor ? "browser" : null,
+    check: async () => ({ whisperConfigured: false }),
     start(language, handlers) {
       if (!Ctor) {
         queueMicrotask(() => handlers.onError("language-not-supported"));
@@ -71,6 +81,7 @@ export function createBrowserStt(win: Window = window): SttEngine {
         handlers.onInterim(interim.trim());
       };
       rec.onerror = (e) => handlers.onError(e.error);
+      rec.onstart = () => handlers.onStart?.();
       rec.onend = () => handlers.onEnd();
       try {
         rec.start();

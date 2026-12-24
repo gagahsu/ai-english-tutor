@@ -36,6 +36,8 @@ export function useClassroom(lessonId: string) {
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [sttEngine, setSttEngine] = useState(stt.engine);
+  const [micOpen, setMicOpen] = useState(false);
   const [voice, dispatch] = useReducer(voiceReducer, stt.supported, initialVoiceState);
 
   const recording = useRef<SttRecording | null>(null);
@@ -55,16 +57,22 @@ export function useClassroom(lessonId: string) {
     let cancelled = false;
     (async () => {
       try {
-        const [loaded, loadedSettings, llm, past] = await Promise.all([
+        const [loaded, loadedSettings, llm, past, sttCheck] = await Promise.all([
           api.getLesson(lessonId),
           api.getSettings(),
           api.llmStatus(),
           api.listSessions(lessonId).catch(() => []),
+          stt.check(),
         ]);
         if (cancelled) return;
         setSettings(loadedSettings);
         setLesson(loaded);
         setHistory(past);
+        setSttEngine(stt.engine);
+        if (!stt.engine) dispatch({ type: "STT_UNSUPPORTED" });
+        else if (sttCheck.whisperConfigured && stt.engine !== "whisper") {
+          setNotice("本機 Whisper 沒有在執行（或模型還在載入），這堂課會先用瀏覽器辨識。啟動 whisper-server 後重新整理即可。");
+        }
         const needsExtraction = loaded.sections.some((s) => s.extractionStatus === "pending" || s.extractionStatus === "failed");
         if (needsExtraction && llm.configured) {
           setPhase("preparing");
@@ -95,7 +103,7 @@ export function useClassroom(lessonId: string) {
     return () => {
       cancelled = true;
     };
-  }, [api, lessonId]);
+  }, [api, lessonId, stt]);
 
   // Never leave speech or the microphone running after leaving the page.
   useEffect(
@@ -225,22 +233,29 @@ export function useClassroom(lessonId: string) {
   /** Starts recording; repeating an offered English sentence passes "en-US" whatever the toggle says. */
   const listen = useCallback(
     (lang: SttLanguage = language) => {
-    if (!canListen(voiceRef.current)) return;
-    dispatch({ type: "LISTEN" });
-    setStopping(false);
-    draftLanguage.current = lang;
-    recording.current = stt.start(lang, {
-      onInterim: (text) => dispatch({ type: "STT_INTERIM", text }),
-      onFinal: (text) => dispatch({ type: "STT_FINAL", text }),
-      onError: (code) => dispatch({ type: "STT_ERROR", code }),
-      onEnd: () => {
-        recording.current = null;
-        setStopping(false);
-        dispatch({ type: "STT_ENDED" });
-      },
-    });
+      if (!canListen(voiceRef.current)) return;
+      dispatch({ type: "LISTEN" });
+      setStopping(false);
+      setMicOpen(false);
+      draftLanguage.current = lang;
+      recording.current = stt.start(
+        lang,
+        {
+          onStart: () => setMicOpen(true),
+          onInterim: (text) => dispatch({ type: "STT_INTERIM", text }),
+          onFinal: (text) => dispatch({ type: "STT_FINAL", text }),
+          onError: (code) => dispatch({ type: "STT_ERROR", code }),
+          onEnd: () => {
+            recording.current = null;
+            setStopping(false);
+            setSttEngine(stt.engine);
+            dispatch({ type: "STT_ENDED" });
+          },
+        },
+        lessonId,
+      );
     },
-    [language, stt],
+    [language, lessonId, stt],
   );
 
   const stopListening = useCallback(() => {
@@ -316,7 +331,9 @@ export function useClassroom(lessonId: string) {
     speakingTurnId,
     paused,
     stopping,
-    sttSupported: stt.supported,
+    sttSupported: sttEngine !== null,
+    sttEngine,
+    micOpen,
     ttsSupported: tts.supported,
     start,
     resume,
