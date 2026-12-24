@@ -88,7 +88,7 @@ export function SettingsPage() {
         <ul>
           <li>網站不會錄下或保存你的聲音，只保存文字回答與糾錯紀錄。</li>
           <li>語音辨識由瀏覽器提供；Chrome 會傳到 Google、Edge 會傳到 Microsoft 的雲端辨識。</li>
-          <li>你的文字回答與課程教材（含匯入的 PDF 文字）會傳給 Groq 產生老師回覆；若你設定了 Gemini 備援，Groq 額度用完時會改傳給 Google，而 Google 免費方案的內容可能被用來改進其產品。PDF 檔案本身只存在你的電腦。</li>
+          <li>你的文字回答與課程教材（含匯入的 PDF 文字）會傳給 Groq 產生老師回覆；若你設定了 Gemini 備援，Groq 額度用完時會改傳給 Google，而 Google 免費方案的內容可能被用來改進其產品。文字很少的圖片頁會把該頁畫面一併傳去讀出圖中文字。完整的 PDF 檔案只存在你的電腦。</li>
           <li>API 金鑰只存在伺服器，不會出現在瀏覽器。</li>
         </ul>
       </section>

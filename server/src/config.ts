@@ -9,6 +9,8 @@ export interface Config {
   groqApiKey: string | undefined;
   /** Tried in order: each model has its own free quota. */
   groqModels: string[];
+  /** Reads text inside handout pictures. */
+  groqVisionModel: string;
   /** Optional last resort when the Groq quota runs out. */
   geminiApiKey: string | undefined;
   geminiModel: string;
@@ -29,6 +31,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       .split(",")
       .map((m) => m.trim())
       .filter(Boolean),
+    groqVisionModel: env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b",
     geminiApiKey: env.GEMINI_API_KEY || undefined,
     geminiModel: env.GEMINI_MODEL || "gemini-3.5-flash-lite",
   };

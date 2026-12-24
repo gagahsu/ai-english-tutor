@@ -33,7 +33,7 @@ export async function importPdf(db: Db, input: { fileName: string; data: Buffer 
   const { cover, sections, emptyPages } = buildSections(pages);
   if (!sections.length) throw new AppError(422, "PDF_NO_CONTENT", "這份 PDF 只有標題，找不到可以上課的內容。");
 
-  const built: NewSection[] = sections.map((s) => ({ ...s, content: null }));
+  const built: NewSection[] = sections.map(({ picturePages: _, ...s }) => ({ ...s, content: null }));
   // Real classes open with small talk that the handout does not print.
   if (!sections.some((s) => s.kind === "warm-up")) built.unshift(warmUpSection());
 
@@ -48,10 +48,15 @@ export async function importPdf(db: Db, input: { fileName: string; data: Buffer 
     file: { name: input.fileName, data: input.data, pages: pages.length },
     addedAt: now().toISOString(),
   });
+  const pictures = sections.flatMap((s) => s.picturePages);
+  const unread = emptyPages.filter((p) => !pictures.includes(p));
   return {
     lesson: getLesson(db, id)!,
     duplicate: false,
-    warnings: emptyPages.length ? [`第 ${emptyPages.join("、")} 頁沒有可讀取的文字（可能是圖片），老師看不到這幾頁的內容。`] : [],
+    warnings: [
+      ...(pictures.length ? [`第 ${pictures.join("、")} 頁的文字很少，內容可能在圖片裡；第一次上課前會用 AI 讀出圖片中的文字。`] : []),
+      ...(unread.length ? [`第 ${unread.join("、")} 頁沒有可讀取的文字，老師看不到這幾頁的內容。`] : []),
+    ],
   };
 }
 

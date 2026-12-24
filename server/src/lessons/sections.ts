@@ -9,6 +9,8 @@ export interface BuiltSection {
   /** First PDF page of the section, 1-based. */
   page: number;
   sourceMarkdown: string;
+  /** Pages with little text and a picture that may hold the exercise. */
+  picturePages: number[];
   sourceHash: string;
 }
 
@@ -52,6 +54,8 @@ export const sourceHash = (title: string, source: string) => createHash("sha256"
 
 /** Mark the teacher-only parts of `sourceMarkdown`; the extraction prompt refers to them. */
 export const ANSWER_KEY_LABEL = "[Answer key]";
+/** Marks text an AI read from pictures. */
+export const PICTURE_LABEL = "[Text inside the pictures]";
 export const BACKGROUND_LABEL = "[Background: the text these questions are about]";
 
 const MAX_COVER_CHARS = 300;
@@ -68,12 +72,16 @@ const MAX_TITLE_CHARS = 60;
 export function buildSections(input: PdfPage[]): { cover: PdfLine[]; sections: BuiltSection[]; emptyPages: number[] } {
   const pages = withoutRunningHeaders(input);
   const emptyPages = pages.filter((p) => p.lines.length === 0).map((p) => p.number);
-  const groups: { title: string; page: number; body: string[]; answers: string[] }[] = [];
+  const groups: { title: string; page: number; body: string[]; answers: string[]; picturePages: number[] }[] = [];
   let cover: PdfLine[] = [];
   let inAnswerKey = false;
 
   for (const [index, page] of pages.entries()) {
-    if (!page.lines.length) continue;
+    const pictures = page.hasPicture ? [page.number] : [];
+    if (!page.lines.length) {
+      if (!inAnswerKey) groups.at(-1)?.picturePages.push(...pictures);
+      continue;
+    }
     const headings = largestLines(page.lines);
     if (headings.some((h) => FURNITURE.has(h))) continue;
     if (page.lines.length === 1 && EMPTY_CLOSERS.has(headings[0]!)) continue;
@@ -95,8 +103,9 @@ export function buildSections(input: PdfPage[]): { cover: PdfLine[]; sections: B
     const body = page.lines.filter((l) => l !== title).map((l) => l.text);
     if (last && (!title || normalize(title.text) === normalize(last.title) || CONTINUATIONS.has(normalize(title.text)))) {
       last.body.push(...(title && normalize(title.text) !== normalize(last.title) ? [title.text] : []), ...body);
+      last.picturePages.push(...pictures);
     } else {
-      groups.push({ title: title?.text ?? "Introduction", page: page.number, body, answers: [] });
+      groups.push({ title: title?.text ?? "Introduction", page: page.number, body, answers: [], picturePages: pictures });
     }
   }
 
@@ -106,10 +115,10 @@ export function buildSections(input: PdfPage[]): { cover: PdfLine[]; sections: B
     return reading ? [BACKGROUND_LABEL, ...source(reading)] : [];
   };
   const sections = groups
-    .filter((g) => g.body.length > 0)
+    .filter((g) => g.body.length > 0 || g.picturePages.length > 0)
     .map((g, position) => {
       const sourceMarkdown = [...source(g), ...passageFor(g)].join("\n");
-      return { position, kind: sectionKind(g.title), title: g.title, page: g.page, sourceMarkdown, sourceHash: sourceHash(g.title, sourceMarkdown) };
+      return { position, kind: sectionKind(g.title), title: g.title, page: g.page, sourceMarkdown, picturePages: g.picturePages, sourceHash: sourceHash(g.title, sourceMarkdown) };
     });
   return { cover, sections, emptyPages };
 }

@@ -1,4 +1,4 @@
-import { getDocumentProxy } from "unpdf";
+import { getDocumentProxy, getResolvedPDFJS } from "unpdf";
 import { AppError } from "../errors.js";
 
 export interface PdfLine {
@@ -10,7 +10,12 @@ export interface PdfPage {
   /** 1-based page number. */
   number: number;
   lines: PdfLine[];
+  /** Set on pages with little text that also draw a picture: the exercise may be inside it. */
+  hasPicture?: boolean;
 }
+
+// Looking for pictures decodes them, which is slow, so it is only done where text may be missing.
+const FEW_CHARS = 200;
 
 export const MAX_PDF_PAGES = 100;
 
@@ -38,8 +43,10 @@ export async function readPdf(data: Buffer): Promise<PdfPage[]> {
     }
     const pages: PdfPage[] = [];
     for (let number = 1; number <= doc.numPages; number++) {
-      const content = await (await doc.getPage(number)).getTextContent();
-      pages.push({ number, lines: toLines(content.items.filter((i) => "str" in i) as TextItem[]) });
+      const page = await doc.getPage(number);
+      const lines = toLines((await page.getTextContent()).items.filter((i) => "str" in i) as TextItem[]);
+      const sparse = lines.reduce((n, l) => n + l.text.length, 0) < FEW_CHARS;
+      pages.push({ number, lines, ...(sparse && (await drawsPicture(page)) ? { hasPicture: true } : {}) });
     }
     return pages;
   } catch (err) {
@@ -47,6 +54,13 @@ export async function readPdf(data: Buffer): Promise<PdfPage[]> {
   } finally {
     await doc.loadingTask.destroy();
   }
+}
+
+async function drawsPicture(page: { getOperatorList(): Promise<{ fnArray: number[] }> }): Promise<boolean> {
+  const { OPS } = await getResolvedPDFJS();
+  // A picture that cannot be decoded must not make the whole handout unusable.
+  const { fnArray } = await page.getOperatorList().catch(() => ({ fnArray: [] as number[] }));
+  return fnArray.some((fn) => fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject);
 }
 
 /** Joins text runs into lines, in the order the PDF draws them. */

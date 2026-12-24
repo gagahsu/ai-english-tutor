@@ -221,6 +221,11 @@ export function updateSectionContent(db: Db, lessonId: string, sectionId: string
  * Stores an LLM extraction result (or its failure) for the section source it was made from.
  * Does nothing if the section no longer has that source.
  */
+/** Adds to a section's source without touching its hash, which identifies the text of the original file. */
+export function saveSource(db: Db, sectionId: string, sourceMarkdown: string): void {
+  db.prepare("UPDATE sections SET source_markdown = ? WHERE id = ?").run(sourceMarkdown, sectionId);
+}
+
 export function saveExtraction(db: Db, sectionId: string, sourceHash: string, content: SectionContent | null): boolean {
   const result = content
     ? db

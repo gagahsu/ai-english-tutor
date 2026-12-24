@@ -5,6 +5,8 @@ export interface ChatMessage {
 
 export interface CompletionRequest {
   messages: ChatMessage[];
+  /** A picture (data URL) shown with the last message; only vision models accept it. */
+  image?: string;
   /** Ask the provider for a JSON object (the caller still validates it). */
   json?: boolean;
   maxTokens?: number;

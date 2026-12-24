@@ -2,8 +2,9 @@ import type { Db } from "../db.js";
 import { AppError } from "../errors.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { completeStructured } from "../llm/structured.js";
-import { getLesson, saveExtraction } from "./repository.js";
-import { ANSWER_KEY_LABEL, BACKGROUND_LABEL } from "./sections.js";
+import { picturePages, withPictureText } from "./pictures.js";
+import { getLesson, getLessonFile, saveExtraction, saveSource } from "./repository.js";
+import { ANSWER_KEY_LABEL, BACKGROUND_LABEL, PICTURE_LABEL } from "./sections.js";
 import { sectionContentSchema, type ExtractionStatus, type Lesson, type LessonSource, type Section, type SectionContent, type SectionKind } from "./types.js";
 
 // Sections that only hold links or leftovers; nothing to ask about.
@@ -28,10 +29,14 @@ const running = new Set<string>();
 
 /**
  * Runs the one-time LLM extraction (SRS §6.4) for a lesson's sections that are `pending` or
- * `failed`. Each section is saved as soon
- * as it is done, so a call interrupted by a rate limit resumes where it stopped.
+ * `failed`. Each section is saved as soon as it is done, so a call interrupted by a rate limit
+ * resumes where it stopped.
+ *
+ * With a `vision` model, text inside pictures is read first. When that model is only busy, the
+ * section stays pending so the next class tries again, and the error is thrown once the other
+ * sections are done.
  */
-export async function extractLesson(db: Db, llm: LlmProvider, lessonId: string): Promise<ExtractResult> {
+export async function extractLesson(db: Db, llm: LlmProvider, lessonId: string, vision: LlmProvider | null = null): Promise<ExtractResult> {
   if (running.has(lessonId)) throw new AppError(409, "EXTRACTION_IN_PROGRESS", "這堂課正在整理教材，請稍候。");
   const lesson = getLesson(db, lessonId);
   if (!lesson) throw new AppError(404, "LESSON_NOT_FOUND", "找不到這堂課。");
@@ -40,7 +45,25 @@ export async function extractLesson(db: Db, llm: LlmProvider, lessonId: string):
     const todo = lesson.sections.filter(
       (s) => !s.stale && (s.extractionStatus === "pending" || s.extractionStatus === "failed"),
     );
+    const file = vision && lesson.source === "pdf" && todo.some((s) => s.page) ? getLessonFile(db, lessonId) : null;
+    const pictures = file ? await picturePages(file.data) : new Map<number, number[]>();
+    let busy: AppError | undefined;
     for (const section of todo) {
+      const pages = pictures.get(section.page ?? 0);
+      if (vision && file && pages && !section.sourceMarkdown.includes(PICTURE_LABEL)) {
+        try {
+          section.sourceMarkdown = await withPictureText(vision, file.data, pages, section.sourceMarkdown);
+          saveSource(db, section.id, section.sourceMarkdown);
+        } catch (err) {
+          if (!(err instanceof AppError)) throw err;
+          if (err.code === "LLM_RATE_LIMIT" || err.code === "LLM_UNREACHABLE") {
+            busy = err;
+            continue;
+          }
+          // Any other failure would repeat every time: teach from the printed text alone.
+          console.warn(`[pictures] pages=${pages.join(",")} skipped error=${err.code}`);
+        }
+      }
       if (SKIPPED_KINDS.has(section.kind) || !section.sourceMarkdown.trim()) {
         saveExtraction(db, section.id, section.sourceHash, tidy({ kind: section.kind, source: lesson.source }, { prompts: [], vocabulary: [], referenceAnswers: [] }));
         continue;
@@ -52,6 +75,7 @@ export async function extractLesson(db: Db, llm: LlmProvider, lessonId: string):
       );
       saveExtraction(db, section.id, section.sourceHash, result.ok ? tidy({ kind: section.kind, source: lesson.source }, withoutBackgroundBlanks(section, result.value)) : null);
     }
+    if (busy) throw busy;
     const after = getLesson(db, lessonId)!;
     return {
       sections: after.sections
@@ -123,6 +147,9 @@ Traditional Chinese mixed). The student has the handout on screen while a teache
   Work the answers out from the text. If an answer cannot be known from the text, such as a word heard in a
   video, leave that exercise out of "prompts" too.
 
+Lines after "${PICTURE_LABEL}" are what the pictures on the page say, such as speech bubbles. They are exercises like any
+other: ask about each one, quoting its sentence with "blank" for ____, e.g. "Look at picture 1. The tea is blank sweet.
+What word can you use?".
 Text after "${ANSWER_KEY_LABEL}" repeats an exercise with its answers filled in: use it for "referenceAnswers" only.
 Text after "${BACKGROUND_LABEL}" was covered in an earlier section: use it to work out
 answers, but never ask about its blanks or exercises: they are finished.

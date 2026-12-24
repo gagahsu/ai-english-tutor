@@ -9,7 +9,7 @@ import {
   llmUnauthorized,
   llmUnreachable,
 } from "../errors.js";
-import type { CompletionRequest, LlmProvider } from "./provider.js";
+import type { ChatMessage, CompletionRequest, LlmProvider } from "./provider.js";
 
 export interface Vendor {
   name: string;
@@ -61,7 +61,7 @@ export function createProvider({
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model,
-        messages: req.messages,
+        messages: req.image ? withImage(req.messages, req.image) : req.messages,
         max_completion_tokens: req.maxTokens,
         temperature: req.temperature,
         // These models reason before answering; more effort costs quota and makes the student wait.
@@ -147,6 +147,13 @@ export function withFallback(providers: LlmProvider[]): LlmProvider {
     },
   };
 }
+
+const withImage = (messages: ChatMessage[], url: string) =>
+  messages.map((m, i) =>
+    i === messages.length - 1
+      ? { ...m, content: [{ type: "text", text: m.content }, { type: "image_url", image_url: { url } }] }
+      : m,
+  );
 
 interface ChatResponse {
   choices?: { message?: { content?: string | null } }[];

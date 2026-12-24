@@ -26,6 +26,8 @@ export interface AppDeps {
   db: Db;
   /** Null when no LLM key is set; lessons open with a fixed line and turns return LLM_NOT_CONFIGURED. */
   llm: LlmProvider | null;
+  /** Reads text inside handout pictures; without it that text is unknown to the teacher. */
+  vision?: LlmProvider | null;
   /** The built frontend (web/dist) to serve at `/`; omitted in dev, where Vite serves it. */
   webDir?: string;
 }
@@ -35,7 +37,7 @@ const importQuerySchema = z.object({ filename: z.string().trim().min(1).max(255)
 const renameSchema = z.object({ title: z.string().trim().min(1).max(200) });
 const encodeRFC5987 = (s: string) => encodeURIComponent(s).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
-export function createApp({ db, llm, webDir }: AppDeps) {
+export function createApp({ db, llm, vision = null, webDir }: AppDeps) {
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "100kb" }));
@@ -112,7 +114,7 @@ export function createApp({ db, llm, webDir }: AppDeps) {
   // Section extraction (SRS §6.4) runs per lesson on demand, so importing
   // many handouts does not spend LLM quota on lessons that are never taught.
   app.post("/api/lessons/:id/extract", async (req, res) => {
-    res.json(await extractLesson(db, requireLlm(), req.params.id));
+    res.json(await extractLesson(db, requireLlm(), req.params.id, vision));
   });
 
   app.get("/api/settings", (_req, res) => {

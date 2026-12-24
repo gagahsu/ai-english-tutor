@@ -51,6 +51,15 @@ describe("OpenAI-compatible provider", () => {
     expect(logs.join()).not.toContain("test-key");
   });
 
+  it("shows a picture with the last message", async () => {
+    const { llm, calls } = setup(ok("{}"));
+    await llm.complete({ ...req, image: "data:image/jpeg;base64,AA" });
+    expect(JSON.parse(calls[0]!.init.body as string).messages.at(-1).content).toEqual([
+      { type: "text", text: "PRIVATE TRANSCRIPT" },
+      { type: "image_url", image_url: { url: "data:image/jpeg;base64,AA" } },
+    ]);
+  });
+
   it("retries a 5xx or a network failure up to twice", async () => {
     expect((await setup(status(503), ok("x")).llm.complete(req)).text).toBe("x");
     expect((await setup(new TypeError("fetch failed"), status(502), ok("y")).llm.complete(req)).text).toBe("y");

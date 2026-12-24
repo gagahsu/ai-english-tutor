@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@expo-google-fonts/noto-sans-tc": "^0.4.4",
+    "@napi-rs/canvas": "^1.2.1",
     "better-sqlite3": "^13.0.3",
     "express": "^5.3.0",
     "pdfkit": "^0.21.0",
