@@ -3,26 +3,22 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { tidy, WARM_UP_PROMPTS } from "../src/lessons/extract.js";
-import { getLesson, saveExtraction, updateSectionContent } from "../src/lessons/repository.js";
-import { syncAllLessons } from "../src/lessons/sync.js";
-import { FakeGateway, FakeLlm, sampleLessonBlocks } from "./fixtures.js";
+import { getLesson, saveExtraction } from "../src/lessons/repository.js";
+import { FakeLlm, seedLesson } from "./fixtures.js";
 
 let db: Db;
 let llm: FakeLlm;
-let notion: FakeGateway;
 let app: ReturnType<typeof createApp>;
 let lessonId: string;
 
 const extracted = (prompt: string) =>
   JSON.stringify({ prompts: [prompt], vocabulary: [{ term: "suitcase", meaningZh: "" }], referenceAnswers: [{ prompt: null, answer: "ANS" }] });
 
-beforeEach(async () => {
+beforeEach( () => {
   db = openDatabase(":memory:");
-  notion = new FakeGateway();
-  notion.addLesson("A2 基礎會話c 3/10", sampleLessonBlocks());
-  lessonId = (await syncAllLessons(db, notion, "db-id")).lessons[0]!.id;
+  lessonId = seedLesson(db);
   llm = new FakeLlm();
-  app = createApp({ db, notion: { gateway: notion, databaseId: "db-id" }, llm });
+  app = createApp({ db, llm });
 });
 
 const sections = () => getLesson(db, lessonId)!.sections;
@@ -72,43 +68,22 @@ describe("section extraction", () => {
     ]);
   });
 
-  it("asks before replacing a correction whose Notion source changed", async () => {
-    llm.reply(...Array.from({ length: 5 }, () => extracted("Q")));
+  it("asks a handout's exercises, and keeps the questions of a printed Warm-up", async () => {
+    lessonId = seedLesson(db, "pdf");
+    llm.reply(...Array.from({ length: 5 }, (_, i) => extracted(`Q${i}`)));
     await request(app).post(`/api/lessons/${lessonId}/extract`).expect(200);
-    const shortTalk = sections().find((s) => s.title === "Short Talk")!;
-    const vocab = sections().find((s) => s.title === "Vocabulary")!;
-    for (const s of [shortTalk, vocab]) {
-      updateSectionContent(db, lessonId, s.id, { prompts: ["Mine"], vocabulary: [], referenceAnswers: [] });
-    }
-    // Edit both sections in Notion and re-sync: both now need review.
-    const row = notion.rows[0]!;
-    const tree = notion.trees.get(row.pageId)!;
-    tree[2]!.children![1]!.paragraph = { rich_text: [{ plain_text: "Changed short talk" }] };
-    tree[3]!.children![0]!.bulleted_list_item = { rich_text: [{ plain_text: "Changed vocab" }] };
-    row.lastEditedTime = "2026-10-02T00:00:00.000Z";
-    await syncAllLessons(db, notion, "db-id");
-    expect(sections().filter((s) => s.extractionStatus === "needs_review")).toHaveLength(2);
-
-    await request(app).post(`/api/lessons/${lessonId}/extract`).send({}).expect(200);
-    expect(llm.requests).toHaveLength(5);
-
-    llm.reply(extracted("New"));
-    await request(app).post(`/api/lessons/${lessonId}/extract`).send({ reextract: [shortTalk.id] }).expect(200);
-    expect(sections().find((s) => s.id === shortTalk.id)).toMatchObject({ prompts: ["New"], editedByUser: false, extractionStatus: "done" });
-
-    const kept = await request(app).post(`/api/lessons/${lessonId}/sections/${vocab.id}/keep-correction`).expect(200);
-    expect(kept.body).toMatchObject({ prompts: ["Mine"], editedByUser: true, extractionStatus: "done" });
-    await request(app).post(`/api/lessons/${lessonId}/sections/${vocab.id}/keep-correction`).expect(409);
+    expect(llm.requests[0]!.messages[0]!.content).toContain("Work the answers out from the text");
+    expect(sections().find((s) => s.title === "Warm-up")!.prompts).toEqual(["Q0"]);
   });
 
-  it("drops a result whose section was re-synced with a different source meanwhile", () => {
+  it("drops a result made from a different source", () => {
     const s = sections()[1]!;
     expect(saveExtraction(db, s.id, "old-hash", { prompts: ["Q"], vocabulary: [], referenceAnswers: [] })).toBe(false);
     expect(sections()[1]!.extractionStatus).toBe("pending");
   });
 
   it("needs an LLM", async () => {
-    app = createApp({ db, notion: null, llm: null });
+    app = createApp({ db, llm: null });
     expect((await request(app).post(`/api/lessons/${lessonId}/extract`).expect(503)).body.error.code).toBe("LLM_NOT_CONFIGURED");
   });
 });
@@ -116,7 +91,7 @@ describe("section extraction", () => {
 describe("tidy", () => {
   it("strips Markdown and drops repeated questions", () => {
     const content = tidy(
-      { kind: "conversation" },
+      { kind: "conversation", source: "pdf" },
       {
         prompts: ["What is a **stopover**?", "What is a stopover ?", "Where is `Gate B5`?"],
         vocabulary: [{ term: "**suitcase**", meaningZh: "行李箱" }],

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { LessonSection, StudentTurn, TeacherTurn } from "../api";
+import { pdfUrl, type LessonSection, type StudentTurn, type TeacherTurn } from "../api";
 import { SummaryView } from "../components/SummaryView";
 import { safeUrl } from "../safeUrl";
 import { canListen, canSubmit, canType, type VoiceStatus } from "../voice/machine";
@@ -25,6 +25,12 @@ const ERROR_STATES = new Set<VoiceStatus>(["MIC_DENIED", "STT_UNSUPPORTED", "STT
 type Tab = "material" | "chat" | "notes";
 
 export function Classroom({ lessonId }: { lessonId: string }) {
+  // Taking the lesson again starts from a fresh classroom, so nothing of the last class leaks in.
+  const [run, setRun] = useState(0);
+  return <ClassroomRun key={run} lessonId={lessonId} onAgain={() => setRun((n) => n + 1)} />;
+}
+
+function ClassroomRun({ lessonId, onAgain }: { lessonId: string; onAgain: () => void }) {
   const c = useClassroom(lessonId);
   const [tab, setTab] = useState<Tab>("chat");
 
@@ -72,15 +78,16 @@ export function Classroom({ lessonId }: { lessonId: string }) {
         ))}
       </nav>
 
-      <div className="classroom-grid" data-tab={tab}>
+      <div className={c.lesson.file ? "classroom-grid with-handout" : "classroom-grid"} data-tab={tab}>
         <SectionsPanel c={c} />
+        {c.lesson.file && <HandoutPanel c={c} />}
         <section className="panel chat-panel" aria-label="對話">
           {c.notice && (
             <p className="notice" role="status">
               {c.notice}
             </p>
           )}
-          {c.phase === "ready" || c.phase === "starting" ? <StartCard c={c} /> : <Conversation c={c} />}
+          {c.phase === "ready" || c.phase === "starting" ? <StartCard c={c} /> : <Conversation c={c} onAgain={onAgain} />}
         </section>
         <NotesPanel c={c} />
       </div>
@@ -122,7 +129,7 @@ function StartCard({ c }: { c: ClassroomState }) {
         </div>
       )}
       <h2>{unfinished ? "或重新開始" : "準備上課"}</h2>
-      <p>老師會用英文帶你一題一題練習。播完老師的話後，按麥克風回答，確認辨識結果再送出；也可以直接打字。</p>
+      <p>老師會看著教材，用英文帶你一題一題練習。播完老師的話後，按麥克風回答，確認辨識結果再送出；也可以直接打字。</p>
       <label>
         從哪個章節開始
         <select value={sectionId} onChange={(e) => setSectionId(e.target.value)}>
@@ -165,7 +172,7 @@ function StartCard({ c }: { c: ClassroomState }) {
 export const formatDate = (iso: string) =>
   new Date(iso).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-function Conversation({ c }: { c: ClassroomState }) {
+function Conversation({ c, onAgain }: { c: ClassroomState; onAgain: () => void }) {
   const turns = c.session?.turns ?? [];
   const lastTeacher = turns.findLast((t): t is TeacherTurn => t.role === "teacher");
   const logEnd = useRef<HTMLDivElement>(null);
@@ -220,7 +227,7 @@ function Conversation({ c }: { c: ClassroomState }) {
           </li>
         )}
       </ol>
-      <div ref={logEnd} />
+      <div ref={logEnd} className="log-end" />
       {(c.phase === "completed" || c.phase === "finishing") && (
         <div className="done-card" role="status">
           <h2>這堂課結束了！</h2>
@@ -236,7 +243,12 @@ function Conversation({ c }: { c: ClassroomState }) {
       {summary && (
         <div ref={summaryRef} className="done-card">
           <SummaryView summary={summary} onRetry={c.finish} retrying={c.phase === "finishing"} />
-          <a href="#/">回課程列表</a>
+          <div className="row">
+            <button type="button" className="primary" onClick={onAgain}>
+              再上一次這堂課
+            </button>
+            <a href="#/">回課程列表</a>
+          </div>
         </div>
       )}
     </>
@@ -376,6 +388,41 @@ function ControlBar({ c }: { c: ClassroomState }) {
   );
 }
 
+/** The PDF stays on screen during class and turns to the section being taught. */
+function HandoutPanel({ c }: { c: ClassroomState }) {
+  const { id, title, sections } = c.lesson!;
+  const target = sections.find((s) => s.id === c.session?.sectionId)?.page;
+  // Sections that are not in the PDF (small talk) keep the page that is open.
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    if (target) setPage(target);
+  }, [target]);
+  return (
+    <section className="panel handout-panel" aria-label="講義">
+      <div className="handout-bar">
+        <label>
+          跳到
+          <select value={page} onChange={(e) => setPage(Number(e.target.value))}>
+            <option value={1}>封面</option>
+            {sections
+              .filter((s) => s.page && s.page > 1)
+              .map((s) => (
+                <option key={s.id} value={s.page!}>
+                  {s.title}
+                </option>
+              ))}
+          </select>
+        </label>
+        <a href={pdfUrl(id)} target="_blank" rel="noopener noreferrer">
+          在新分頁開啟
+        </a>
+      </div>
+      {/* PDF viewers ignore a changed #page, so each jump loads a new frame. */}
+      <iframe key={page} src={pdfUrl(id, page)} title={`${title} 講義`} />
+    </section>
+  );
+}
+
 function SectionsPanel({ c }: { c: ClassroomState }) {
   const current = c.session?.sectionId;
   const materials = c.lesson!.sections.filter((s) => s.kind === "learning-materials").flatMap((s) => s.resources);
@@ -414,20 +461,27 @@ function SectionsPanel({ c }: { c: ClassroomState }) {
 
 function NotesPanel({ c }: { c: ClassroomState }) {
   const section: LessonSection | undefined = c.lesson!.sections.find((s) => s.id === c.session?.sectionId);
+  // The teacher asks what these words mean, so the answers stay hidden until the student wants them.
+  const [showMeaning, setShowMeaning] = useState(false);
   const turns = c.session?.turns ?? [];
   const phrases = turns.filter((t): t is TeacherTurn => t.role === "teacher" && !!t.assistance).map((t) => t.assistance!);
   return (
     <aside className="panel notes-panel" aria-label="筆記">
       <h2>字彙{section ? `：${section.title}` : ""}</h2>
       {section?.vocabulary.length ? (
-        <ul className="vocab">
-          {section.vocabulary.map((v) => (
-            <li key={v.term}>
-              <span lang="en">{v.term}</span>
-              {v.meaningZh && <span className="zh">{v.meaningZh}</span>}
-            </li>
-          ))}
-        </ul>
+        <>
+          <button type="button" aria-pressed={showMeaning} onClick={() => setShowMeaning(!showMeaning)}>
+            {showMeaning ? "隱藏中文" : "顯示中文"}
+          </button>
+          <ul className="vocab">
+            {section.vocabulary.map((v) => (
+              <li key={v.term}>
+                <span lang="en">{v.term}</span>
+                {showMeaning && v.meaningZh && <span className="zh">{v.meaningZh}</span>}
+              </li>
+            ))}
+          </ul>
+        </>
       ) : (
         <p className="hint">{section ? "這個章節沒有字彙表。" : "開始上課後顯示目前章節的字彙。"}</p>
       )}

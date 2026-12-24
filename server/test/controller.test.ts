@@ -12,18 +12,18 @@ import {
   reconcile,
   type Decision,
 } from "../src/sessions/controller.js";
-import { composeReply, concise, newCorrections, openingReply } from "../src/sessions/engine.js";
-import { wordRequest } from "../src/sessions/prompt.js";
+import { composeReply, concise, newCorrections, openingReply, speakable } from "../src/sessions/engine.js";
+import { asksMeaning, wordRequest } from "../src/sessions/prompt.js";
 import type { Progress, TeacherOutput } from "../src/sessions/types.js";
 
 function section(position: number, kind: SectionKind, title: string, prompts: string[] = [], stale = false): Section {
   return {
     id: `s${position}`,
     lessonId: "l1",
-    notionBlockId: `b${position}`,
     position,
     kind,
     title,
+    page: null,
     sourceMarkdown: `${title} notes`,
     sourceHash: "h",
     prompts,
@@ -39,7 +39,7 @@ function section(position: number, kind: SectionKind, title: string, prompts: st
 function lesson(sections: Section[]): Lesson {
   return {
     id: "l1",
-    notionPageId: "p1",
+    source: "notion",
     title: "A2 基礎會話c 3/10",
     level: "A2",
     course: "基礎會話",
@@ -47,10 +47,10 @@ function lesson(sections: Section[]): Lesson {
     unit: 3,
     totalUnits: 10,
     topic: null,
-    notionLastEditedAt: null,
-    lastSyncedAt: "2026-10-23T00:00:00Z",
+    addedAt: "2026-10-23T00:00:00Z",
     stale: false,
     sections,
+    file: null,
   };
 }
 
@@ -343,4 +343,18 @@ describe("reconcile", () => {
     expect(questionSimilarity("Do you like shopping in duty-free shops?", "Do you like shopping in duty-free shops? If so, why?")).toBe(1);
     expect(questionSimilarity("Do you often have stopovers when you travel?", "What do you call a short stay in a place between parts of a journey?")).toBe(0);
   });
+});
+
+describe("asksMeaning", () => {
+  it("recognises questions a Chinese meaning answers", () => {
+    expect(asksMeaning('Good. What does "flexible" mean?')).toBe(true);
+    expect(asksMeaning("What is the meaning of objective?")).toBe(true);
+    expect(asksMeaning("What do you mean?")).toBe(false);
+    expect(asksMeaning("What did you do last weekend?")).toBe(false);
+    expect(asksMeaning(null)).toBe(false);
+  });
+});
+
+it("speaks a gap in an exercise instead of dropping it", () => {
+  expect(speakable("**Good!** This phone is ____ slow.")).toBe("Good! This phone is blank slow.");
 });

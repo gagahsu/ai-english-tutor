@@ -2,6 +2,7 @@ import {
   AppError,
   llmError,
   llmModelUnavailable,
+  llmNoBudget,
   llmRateLimited,
   llmUnauthorized,
   llmUnreachable,
@@ -44,7 +45,7 @@ export function createMistralProvider({
         temperature: req.temperature,
         ...(req.json ? { response_format: { type: "json_object" } } : {}),
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(req.timeoutMs ?? timeoutMs),
     });
   }
 
@@ -97,6 +98,7 @@ interface MistralResponse {
 
 function toAppError(res: Response, model: string): AppError {
   if (res.status === 401 || res.status === 403) return llmUnauthorized();
+  if (res.status === 402) return llmNoBudget();
   if (res.status === 429) {
     // A per-minute limit of 0 means the plan has no quota for this model at all.
     return res.headers.get("x-ratelimit-limit-req-minute") === "0" ? llmModelUnavailable(model) : llmRateLimited();

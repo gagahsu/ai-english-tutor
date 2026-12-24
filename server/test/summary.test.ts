@@ -4,19 +4,16 @@ import { createApp } from "../src/app.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { llmRateLimited } from "../src/errors.js";
 import { getLesson, updateSectionContent } from "../src/lessons/repository.js";
-import { syncAllLessons } from "../src/lessons/sync.js";
-import { FakeGateway, FakeLlm, sampleLessonBlocks, teacherJson } from "./fixtures.js";
+import { FakeLlm, seedLesson, teacherJson } from "./fixtures.js";
 
 let db: Db;
 let llm: FakeLlm;
 let app: ReturnType<typeof createApp>;
 let lessonId: string;
 
-beforeEach(async () => {
+beforeEach( () => {
   db = openDatabase(":memory:");
-  const notion = new FakeGateway();
-  notion.addLesson("A2 基礎會話c 3/10", sampleLessonBlocks());
-  lessonId = (await syncAllLessons(db, notion, "db-id")).lessons[0]!.id;
+  lessonId = seedLesson(db);
   const warmUp = getLesson(db, lessonId)!.sections.find((s) => s.title === "Warm-up")!;
   updateSectionContent(db, lessonId, warmUp.id, {
     prompts: ["How was your week?", "What did you do last weekend?"],
@@ -24,7 +21,7 @@ beforeEach(async () => {
     referenceAnswers: [],
   });
   llm = new FakeLlm();
-  app = createApp({ db, notion: null, llm });
+  app = createApp({ db, llm });
 });
 
 async function start() {
@@ -180,7 +177,7 @@ describe("finishing a session", () => {
   it("works without an LLM configured", async () => {
     const id = await start();
     await practise(id);
-    app = createApp({ db, notion: null, llm: null });
+    app = createApp({ db, llm: null });
     const summary = (await request(app).post(`/api/sessions/${id}/finish`).expect(200)).body.summary;
     expect(summary).toMatchObject({ degraded: true, stats: { answers: 3 } });
   });

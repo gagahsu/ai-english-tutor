@@ -1,21 +1,22 @@
 import express, { type ErrorRequestHandler } from "express";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import type { Db } from "./db.js";
-import { AppError, llmNotConfigured, notionNotConfigured } from "./errors.js";
-import { extractLesson, extractRequestSchema } from "./lessons/extract.js";
+import { AppError, llmNotConfigured } from "./errors.js";
+import { extractLesson } from "./lessons/extract.js";
+import { generateLesson, generateRequestSchema } from "./lessons/generate.js";
+import { importPdf } from "./lessons/import.js";
 import {
+  deleteLesson,
   getLesson,
+  getLessonFile,
   getSection,
-  isKnownResourceBlock,
-  keepSectionCorrection,
   listLessons,
+  renameLesson,
   updateSectionContent,
 } from "./lessons/repository.js";
-import { syncAllLessons, syncLesson } from "./lessons/sync.js";
 import { sectionContentSchema } from "./lessons/types.js";
-import { toStudentLesson, toStudentLessonSummary } from "./lessons/views.js";
+import { toStudentLesson, toStudentLessonListItem } from "./lessons/views.js";
 import type { LlmProvider } from "./llm/provider.js";
-import type { NotionGateway } from "./notion/gateway.js";
 import { exportLearningData, finishSession, sessionList, sessionView, startSession, submitTurn } from "./sessions/engine.js";
 import { deleteSessions } from "./sessions/repository.js";
 import { createSessionSchema, turnInputSchema } from "./sessions/types.js";
@@ -23,57 +24,46 @@ import { getSettings, settingsPatchSchema, updateSettings } from "./settings.js"
 
 export interface AppDeps {
   db: Db;
-  /** Null when NOTION_TOKEN or NOTION_LESSONS_DATABASE_ID is missing; synced lessons stay usable. */
-  notion: { gateway: NotionGateway; databaseId: string } | null;
   /** Null when MISTRAL_API_KEY is missing; lessons open with a fixed line and turns return LLM_NOT_CONFIGURED. */
   llm: LlmProvider | null;
   /** The built frontend (web/dist) to serve at `/`; omitted in dev, where Vite serves it. */
   webDir?: string;
 }
 
-export function createApp({ db, notion, llm, webDir }: AppDeps) {
+const MAX_PDF_BYTES = 40 * 1024 * 1024;
+const importQuerySchema = z.object({ filename: z.string().trim().min(1).max(255).default("handout.pdf") });
+const renameSchema = z.object({ title: z.string().trim().min(1).max(200) });
+const encodeRFC5987 = (s: string) => encodeURIComponent(s).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+export function createApp({ db, llm, webDir }: AppDeps) {
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "100kb" }));
 
-  const requireNotion = () => {
-    if (!notion) throw notionNotConfigured();
-    return notion;
-  };
   const requireLlm = () => {
     if (!llm) throw llmNotConfigured();
     return llm;
   };
 
-  app.get("/api/notion/status", async (_req, res) => {
-    if (!notion) {
-      res.json({ configured: false, ok: false, error: toBody(notionNotConfigured()).error });
-      return;
-    }
-    try {
-      const databaseTitle = await notion.gateway.getDatabaseTitle(notion.databaseId);
-      res.json({ configured: true, ok: true, databaseTitle });
-    } catch (err) {
-      if (!(err instanceof AppError)) throw err;
-      res.json({ configured: true, ok: false, error: toBody(err).error });
-    }
-  });
-
   app.get("/api/llm/status", (_req, res) => {
     res.json(llm ? { configured: true, model: llm.model } : { configured: false, error: toBody(llmNotConfigured()).error });
   });
 
-  app.post("/api/lessons/sync", async (_req, res) => {
-    const { gateway, databaseId } = requireNotion();
-    res.json(await syncAllLessons(db, gateway, databaseId));
+  // One PDF is one lesson: the body is the file itself.
+  app.post("/api/lessons/import", express.raw({ type: "application/pdf", limit: MAX_PDF_BYTES }), async (req, res) => {
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw new AppError(400, "PDF_REQUIRED", "請選擇一個 PDF 檔案。");
+    const { filename } = importQuerySchema.parse(req.query);
+    const { lesson, duplicate, warnings } = await importPdf(db, { fileName: filename, data: req.body });
+    res.status(duplicate ? 200 : 201).json({ lesson: toStudentLesson(lesson), duplicate, warnings });
   });
 
-  app.post("/api/lessons/:id/sync", async (req, res) => {
-    res.json(await syncLesson(db, requireNotion().gateway, req.params.id));
+  app.post("/api/lessons/generate", async (req, res) => {
+    const lesson = await generateLesson(db, requireLlm(), generateRequestSchema.parse(req.body));
+    res.status(201).json({ lesson: toStudentLesson(lesson) });
   });
 
   app.get("/api/lessons", (_req, res) => {
-    res.json({ lessons: listLessons(db).map(toStudentLessonSummary) });
+    res.json({ lessons: listLessons(db).map(toStudentLessonListItem) });
   });
 
   app.get("/api/lessons/:id", (req, res) => {
@@ -82,7 +72,30 @@ export function createApp({ db, notion, llm, webDir }: AppDeps) {
     res.json(toStudentLesson(lesson));
   });
 
-  // Lesson-editing view (FR-02): deliberately includes the answer key and Notion source.
+  app.patch("/api/lessons/:id", (req, res) => {
+    const { title } = renameSchema.parse(req.body);
+    if (!renameLesson(db, req.params.id, title)) throw lessonNotFound();
+    res.json(toStudentLesson(getLesson(db, req.params.id)!));
+  });
+
+  // Also deletes the classes taken with it; the web page asks for confirmation first.
+  app.delete("/api/lessons/:id", (req, res) => {
+    if (!deleteLesson(db, req.params.id)) throw lessonNotFound();
+    res.status(204).end();
+  });
+
+  app.get("/api/lessons/:id/pdf", (req, res) => {
+    const file = getLessonFile(db, req.params.id);
+    if (!file) throw new AppError(404, "PDF_NOT_FOUND", "這堂課沒有 PDF 教材。");
+    const disposition = req.query.download === "1" ? "attachment" : "inline";
+    res
+      .set("Content-Type", "application/pdf")
+      .set("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeRFC5987(file.name)}`)
+      .set("X-Content-Type-Options", "nosniff")
+      .send(file.data);
+  });
+
+  // Lesson-editing view (FR-02): deliberately includes the answer key and source text.
   app.get("/api/lessons/:id/sections/:sectionId", (req, res) => {
     const section = getSection(db, req.params.id, req.params.sectionId);
     if (!section) throw sectionNotFound();
@@ -96,18 +109,10 @@ export function createApp({ db, notion, llm, webDir }: AppDeps) {
     res.json(section);
   });
 
-  // Section extraction (SRS §6.4) runs per lesson on demand, so a first sync of every
-  // lesson does not spend LLM quota on lessons that are never taught.
+  // Section extraction (SRS §6.4) runs per lesson on demand, so importing
+  // many handouts does not spend LLM quota on lessons that are never taught.
   app.post("/api/lessons/:id/extract", async (req, res) => {
-    const { reextract } = extractRequestSchema.parse(req.body ?? {});
-    res.json(await extractLesson(db, requireLlm(), req.params.id, reextract));
-  });
-
-  // For a corrected section whose Notion source changed: keep the correction instead of re-extracting.
-  app.post("/api/lessons/:id/sections/:sectionId/keep-correction", (req, res) => {
-    const section = keepSectionCorrection(db, req.params.id, req.params.sectionId);
-    if (!section) throw new AppError(409, "NOTHING_TO_REVIEW", "這個章節目前不需要確認修正。");
-    res.json(section);
+    res.json(await extractLesson(db, requireLlm(), req.params.id));
   });
 
   app.get("/api/settings", (_req, res) => {
@@ -156,16 +161,6 @@ export function createApp({ db, notion, llm, webDir }: AppDeps) {
     res.attachment(`ai-english-tutor-${date}.json`).json(exportLearningData(db));
   });
 
-  // Notion-hosted file URLs expire, so files are resolved on demand.
-  app.get("/api/resources/:blockId", async (req, res) => {
-    if (!isKnownResourceBlock(db, req.params.blockId)) {
-      throw new AppError(404, "RESOURCE_NOT_FOUND", "找不到這個教材檔案。");
-    }
-    const url = await requireNotion().gateway.getFileUrl(req.params.blockId);
-    if (!url) throw new AppError(404, "RESOURCE_NOT_FOUND", "Notion 上已找不到這個教材檔案，請重新同步。");
-    res.redirect(302, url);
-  });
-
   app.use("/api", (_req, _res, next) => next(new AppError(404, "NOT_FOUND", "找不到這個 API。")));
   // The frontend uses hash routes, so only static files need serving.
   if (webDir) app.use(express.static(webDir));
@@ -183,6 +178,8 @@ const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     res.status(err.status).json(toBody(err));
   } else if (err instanceof ZodError) {
     res.status(400).json({ error: { code: "INVALID_REQUEST", message: "資料格式不正確。", issues: err.issues } });
+  } else if (err?.type === "entity.too.large" && err.limit === MAX_PDF_BYTES) {
+    res.status(413).json({ error: { code: "PDF_TOO_LARGE", message: "PDF 檔案太大（上限 40 MB）。" } });
   } else if (err?.type === "entity.parse.failed" || err?.type === "entity.too.large") {
     res.status(err.status ?? 400).json({ error: { code: "INVALID_REQUEST", message: "請求內容無法解析或過大。" } });
   } else {

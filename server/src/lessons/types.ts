@@ -19,7 +19,7 @@ export const SECTION_KINDS = [
 ] as const;
 export type SectionKind = (typeof SECTION_KINDS)[number];
 
-export type ExtractionStatus = "pending" | "done" | "failed" | "needs_review";
+export type ExtractionStatus = "pending" | "done" | "failed";
 
 export const vocabularyItemSchema = z.object({
   term: z.string().trim().min(1),
@@ -43,7 +43,7 @@ export interface Resource {
   kind: "pdf" | "file" | "image" | "video" | "audio" | "link";
   blockId: string;
   name?: string;
-  /** Only stored for external links; Notion-hosted file URLs expire and are re-fetched on demand. */
+  /** Only stored for external links; files hosted by Notion are no longer reachable. */
   url?: string;
   hosted: boolean;
 }
@@ -51,10 +51,11 @@ export interface Resource {
 export interface Section extends SectionContent {
   id: string;
   lessonId: string;
-  notionBlockId: string | null;
   position: number;
   kind: SectionKind;
   title: string;
+  /** First page of the section in the PDF, 1-based; null when it is not in the PDF. */
+  page: number | null;
   sourceMarkdown: string;
   sourceHash: string;
   resources: Resource[];
@@ -63,9 +64,12 @@ export interface Section extends SectionContent {
   stale: boolean;
 }
 
+export type LessonSource = "pdf" | "generated" | "notion";
+
 export interface LessonSummary {
   id: string;
-  notionPageId: string | null;
+  /** `notion` marks lessons synced before PDF handouts replaced Notion. */
+  source: LessonSource;
   title: string;
   level: string | null;
   course: string | null;
@@ -73,16 +77,11 @@ export interface LessonSummary {
   unit: number | null;
   totalUnits: number | null;
   topic: string | null;
-  notionLastEditedAt: string | null;
-  lastSyncedAt: string;
+  addedAt: string;
   stale: boolean;
 }
 
 export interface Lesson extends LessonSummary {
   sections: Section[];
-}
-
-export interface SyncWarning {
-  lessonTitle?: string;
-  message: string;
+  file: { name: string; pages: number } | null;
 }

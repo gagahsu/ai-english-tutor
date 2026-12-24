@@ -15,7 +15,7 @@ import {
   type Decision,
   type TurnPlan,
 } from "./controller.js";
-import { buildTeacherMessages, hasChinese, wordRequest } from "./prompt.js";
+import { asksMeaning, buildTeacherMessages, hasChinese, lastTeacherText, wordRequest } from "./prompt.js";
 import {
   createSession,
   findExchange,
@@ -46,7 +46,7 @@ export async function startSession(
   if (!progress) {
     throw input.sectionId
       ? new AppError(404, "SECTION_NOT_FOUND", "找不到這個章節。")
-      : new AppError(409, "LESSON_NOT_TEACHABLE", "這堂課沒有可以上課的章節，請先從 Notion 重新同步。");
+      : new AppError(409, "LESSON_NOT_TEACHABLE", "這堂課沒有可以上課的章節，請換一份教材。");
   }
   const settings = getSettings(db);
   const plan = planTurn(lesson, progress)!;
@@ -99,9 +99,10 @@ export async function submitTurn(db: Db, llm: LlmProvider | null, sessionId: str
     const plan = planTurn(lesson, session.progress);
     if (!plan) throw new AppError(409, "SESSION_NOT_ACTIVE", "這堂課已經沒有下一題了。");
 
-    const messages = buildTeacherMessages({ lesson, plan, settings: session.settings, history: listTurns(db, sessionId), student: input });
+    const history = listTurns(db, sessionId);
+    const messages = buildTeacherMessages({ lesson, plan, settings: session.settings, history, student: input });
     let result = await completeStructured(llm, { messages, ...TURN_REQUEST, purpose: "turn" }, teacherOutputSchema);
-    if (result.ok && missedChineseHelp(input.text, result.value)) {
+    if (result.ok && missedChineseHelp(input.text, result.value, lastTeacherText(history))) {
       const recheck = await completeStructured(
         llm,
         { messages: [...messages, ...chineseHelpReminder(input.text, result.value)], ...TURN_REQUEST, purpose: "turn-recheck" },
@@ -176,8 +177,9 @@ export function newCorrections<C extends { original: string }>(corrections: C[],
   });
 }
 
-function missedChineseHelp(text: string, out: TeacherOutput): boolean {
+function missedChineseHelp(text: string, out: TeacherOutput, asked: string | null): boolean {
   if (!hasChinese(text)) return false;
+  if (asksMeaning(asked) && !wordRequest(text)) return false;
   // English help that still contains Chinese, or a whole sentence where one word was asked for, is wrong.
   const english = out.assistance?.english;
   if (english && hasChinese(english)) return true;
@@ -256,8 +258,8 @@ export function concise(reply: string): string {
 
 const normalized = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
-/** Replies are read by TTS; drop Markdown emphasis the model adds despite instructions. */
-const speakable = (text: string) => text.replace(/[*_`#]+/g, "").replace(/\s{2,}/g, " ").trim();
+/** Replies are read by TTS; drop Markdown emphasis the model adds despite instructions, and say "blank" for a gap. */
+export const speakable = (text: string) => text.replace(/_{2,}/g, "blank").replace(/[*_`#]+/g, "").replace(/\s{2,}/g, " ").trim();
 
 function degradedReply(raw: string, plan: TurnPlan): string {
   const prose = raw.trim();

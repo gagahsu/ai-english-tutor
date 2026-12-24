@@ -81,7 +81,7 @@ export function useClassroom(lessonId: string) {
             if (!cancelled) setLesson(await api.getLesson(lessonId));
           } catch (err) {
             if (!cancelled) {
-              setNotice(`教材整理沒有完成（${err instanceof ApiError ? err.message : "未知錯誤"}），老師會直接依筆記上課。`);
+              setNotice(`教材整理沒有完成（${err instanceof ApiError ? err.message : "未知錯誤"}），老師會直接依教材文字上課。`);
             }
           }
         }

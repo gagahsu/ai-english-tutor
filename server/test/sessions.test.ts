@@ -4,20 +4,17 @@ import { createApp } from "../src/app.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { llmRateLimited } from "../src/errors.js";
 import { getLesson, updateSectionContent } from "../src/lessons/repository.js";
-import { syncAllLessons } from "../src/lessons/sync.js";
 import { listFeedback } from "../src/sessions/repository.js";
-import { FakeGateway, FakeLlm, sampleLessonBlocks, teacherJson } from "./fixtures.js";
+import { FakeLlm, seedLesson, teacherJson } from "./fixtures.js";
 
 let db: Db;
 let llm: FakeLlm;
 let app: ReturnType<typeof createApp>;
 let lessonId: string;
 
-beforeEach(async () => {
+beforeEach( () => {
   db = openDatabase(":memory:");
-  const notion = new FakeGateway();
-  notion.addLesson("A2 基礎會話c 3/10", sampleLessonBlocks());
-  lessonId = (await syncAllLessons(db, notion, "db-id")).lessons[0]!.id;
+  lessonId = seedLesson(db);
   const warmUp = getLesson(db, lessonId)!.sections.find((s) => s.title === "Warm-up")!;
   updateSectionContent(db, lessonId, warmUp.id, {
     prompts: ["How was your week?", "What did you do on Sunday?"],
@@ -25,7 +22,7 @@ beforeEach(async () => {
     referenceAnswers: [{ prompt: "How was your week?", answer: "SECRET-MODEL-ANSWER" }],
   });
   llm = new FakeLlm();
-  app = createApp({ db, notion: null, llm });
+  app = createApp({ db, llm });
 });
 
 async function start() {
@@ -216,6 +213,18 @@ describe("sessions", () => {
     expect(llm.requests.at(-1)!.purpose).toBe("turn");
   });
 
+  it("takes a Chinese meaning as an answer when the teacher asked what a word means", async () => {
+    const { id } = await start();
+    llm.reply(teacherJson({ teacherReply: 'Good. What does "busy" mean?' }));
+    await answer(id, "It was busy.").expect(200);
+    llm.reply(teacherJson({ teacherReply: "Yes, that's right! Why were you busy?" }));
+    const before = llm.requests.length;
+    const res = await answer(id, "忙碌").expect(200);
+    expect(llm.requests.length - before).toBe(1); // no recheck pushing it into Chinese help
+    expect(llm.requests.at(-1)!.messages[0]!.content).toContain("That is a proper answer, not Chinese help");
+    expect(res.body.teacher).toMatchObject({ text: "Yes, that's right! Why were you busy?", assistance: null });
+  });
+
   it("completes the lesson when the student asks to stop, then refuses more turns", async () => {
     const { id } = await start();
     llm.reply(teacherJson({ teacherReply: "OK, see you next time!", intent: "request_end", nextAction: "end" }));
@@ -236,7 +245,7 @@ describe("sessions", () => {
   });
 
   it("works without an LLM configured: the lesson opens but turns explain the setup", async () => {
-    app = createApp({ db, notion: null, llm: null });
+    app = createApp({ db, llm: null });
     const session = (await request(app).post("/api/sessions").send({ lessonId }).expect(201)).body;
     expect(session.turns[0].degraded).toBe(true);
     expect((await answer(session.id, "hi").expect(503)).body.error.code).toBe("LLM_NOT_CONFIGURED");

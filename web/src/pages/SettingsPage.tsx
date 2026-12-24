@@ -88,7 +88,7 @@ export function SettingsPage() {
         <ul>
           <li>網站不會錄下或保存你的聲音，只保存文字回答與糾錯紀錄。</li>
           <li>語音辨識由瀏覽器提供；Chrome 會傳到 Google、Edge 會傳到 Microsoft 的雲端辨識。</li>
-          <li>你的文字回答與課程教材（含 Notion 筆記裡的個人內容）會傳給 Mistral 產生老師回覆。</li>
+          <li>你的文字回答與課程教材（含匯入的 PDF 文字）會傳給 Mistral 產生老師回覆；PDF 檔案本身只存在你的電腦。</li>
           <li>API 金鑰只存在伺服器，不會出現在瀏覽器。</li>
         </ul>
       </section>
@@ -135,7 +135,7 @@ function LearningData() {
           </button>
         )}
       </div>
-      <p className="hint">課程教材來自 Notion，可隨時重新同步，不在這裡刪除。</p>
+      <p className="hint">這裡只刪除上課紀錄；要刪除教材請到課程列表。</p>
       {message && <p role="status">{message}</p>}
     </section>
   );

@@ -70,16 +70,18 @@ const settings: Settings = {
 const lesson: Lesson = {
   id: "l1",
   title: "A2 基礎會話z 1/10",
+  source: "pdf",
+  file: null,
   level: "A2",
   course: "基礎會話",
   series: "z",
   unit: 1,
   totalUnits: 10,
   stale: false,
-  lastSyncedAt: "2026-10-30T00:00:00Z",
+  addedAt: "2026-10-30T00:00:00Z",
   sections: [
-    { id: "lm", kind: "learning-materials", title: "Learning materials", prompts: [], vocabulary: [], resources: [{ kind: "pdf", name: "worksheet.pdf", url: "/api/resources/b1" }], extractionStatus: "done" },
-    { id: "wu", kind: "warm-up", title: "Warm-up", prompts: ["How was your week?"], vocabulary: [{ term: "busy", meaningZh: "忙碌" }], resources: [], extractionStatus: "done" },
+    { id: "lm", kind: "learning-materials", title: "Learning materials", page: null, prompts: [], vocabulary: [], resources: [{ kind: "pdf", name: "worksheet.pdf", url: "https://files.example.com/w.pdf" }], extractionStatus: "done" },
+    { id: "wu", kind: "warm-up", title: "Warm-up", page: null, prompts: ["How was your week?"], vocabulary: [{ term: "busy", meaningZh: "忙碌" }], resources: [], extractionStatus: "done" },
   ],
 };
 
@@ -390,10 +392,45 @@ describe("classroom", () => {
     expect(api.extractLesson).toHaveBeenCalledWith("l1");
   });
 
+  it("keeps the PDF on screen and turns to the section being taught", async () => {
+    const reading = { id: "rd", kind: "reading", title: "Reading", page: 4, prompts: ["Q?"], vocabulary: [], resources: [], extractionStatus: "done" as const };
+    vi.mocked(api.getLesson).mockResolvedValue({ ...lesson, file: { name: "x.pdf", pages: 9 }, sections: [...lesson.sections, reading] });
+    const user = await openClass();
+    const src = () => screen.getByTitle(/講義$/).getAttribute("src");
+    expect(src()).toBe("/api/lessons/l1/pdf#page=1&view=FitH&navpanes=0"); // small talk is not in the PDF
+
+    const next = exchange("It was fine.", teacher("t1", "Let's move on to Reading."));
+    vi.mocked(api.submitTurn).mockResolvedValue({ ...next, session: { ...next.session, sectionId: "rd", sectionTitle: "Reading" } });
+    await tts.finish();
+    await user.type(screen.getByLabelText("打字回答"), "It was fine.");
+    await user.click(screen.getByRole("button", { name: "送出" }));
+    await waitFor(() => expect(src()).toBe("/api/lessons/l1/pdf#page=4&view=FitH&navpanes=0"));
+  });
+
+  it("hides word meanings until the student asks for them", async () => {
+    const user = await openClass();
+    expect(screen.getByText("busy")).toBeTruthy();
+    expect(screen.queryByText("忙碌")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "顯示中文" }));
+    expect(screen.getByText("忙碌")).toBeTruthy();
+  });
+
+  it("takes the same lesson again from the start", async () => {
+    vi.mocked(api.finishSession).mockResolvedValue({ ...session, state: "finished", summary });
+    const user = await openClass();
+    await tts.finish();
+    await user.click(screen.getByRole("button", { name: "結束課程" }));
+    await user.click(await screen.findByRole("button", { name: "再上一次這堂課" }));
+    await user.click(await screen.findByRole("button", { name: "開始上課" }));
+    await screen.findByText("Hello! How was your week?", { selector: ".subtitle-text" });
+    expect(api.startSession).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(summary.overviewZh)).toBeNull();
+  });
+
   it("only links to safe lesson resources", async () => {
     await openClass();
     const link = screen.getByRole("link", { name: "worksheet.pdf" });
-    expect(link.getAttribute("href")).toBe("/api/resources/b1");
+    expect(link.getAttribute("href")).toBe("https://files.example.com/w.pdf");
     expect(link.getAttribute("rel")).toContain("noopener");
     await waitFor(() => expect(screen.getByText("busy")).toBeTruthy());
   });

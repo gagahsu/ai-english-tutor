@@ -18,9 +18,9 @@ describe("TTS text", () => {
 });
 
 describe("links and routes", () => {
-  it("allows only http(s) and the resource proxy", () => {
+  it("allows only http(s)", () => {
     expect(safeUrl("https://example.com/a.pdf")).toBe("https://example.com/a.pdf");
-    expect(safeUrl("/api/resources/abc")).toBe("/api/resources/abc");
+    expect(safeUrl("/api/resources/abc")).toBeNull();
     expect(safeUrl("javascript:alert(1)")).toBeNull();
     expect(safeUrl("data:text/html,x")).toBeNull();
     expect(safeUrl(undefined)).toBeNull();

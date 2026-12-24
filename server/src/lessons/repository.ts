@@ -1,12 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "../db.js";
-import type { BuiltSection } from "./sections.js";
-import type { ParsedTitle } from "./title.js";
-import type { Lesson, LessonSummary, Section, SectionContent, SectionKind, ExtractionStatus } from "./types.js";
+import type { LessonMeta } from "./title.js";
+import type { Lesson, LessonSource, LessonSummary, Section, SectionContent, SectionKind, ExtractionStatus } from "./types.js";
 
 interface LessonRowDb {
   id: string;
-  notion_page_id: string | null;
+  source: string;
   title: string;
   level: string | null;
   course: string | null;
@@ -14,7 +13,6 @@ interface LessonRowDb {
   unit: number | null;
   total_units: number | null;
   topic: string | null;
-  notion_last_edited_at: string | null;
   last_synced_at: string;
   stale: number;
 }
@@ -22,7 +20,7 @@ interface LessonRowDb {
 interface SectionRowDb {
   id: string;
   lesson_id: string;
-  notion_block_id: string | null;
+  page: number | null;
   position: number;
   kind: string;
   title: string;
@@ -39,7 +37,7 @@ interface SectionRowDb {
 
 const toLessonSummary = (r: LessonRowDb): LessonSummary => ({
   id: r.id,
-  notionPageId: r.notion_page_id,
+  source: r.source as LessonSource,
   title: r.title,
   level: r.level,
   course: r.course,
@@ -47,18 +45,17 @@ const toLessonSummary = (r: LessonRowDb): LessonSummary => ({
   unit: r.unit,
   totalUnits: r.total_units,
   topic: r.topic,
-  notionLastEditedAt: r.notion_last_edited_at,
-  lastSyncedAt: r.last_synced_at,
+  addedAt: r.last_synced_at,
   stale: r.stale === 1,
 });
 
 const toSection = (r: SectionRowDb): Section => ({
   id: r.id,
   lessonId: r.lesson_id,
-  notionBlockId: r.notion_block_id,
   position: r.position,
   kind: r.kind as SectionKind,
   title: r.title,
+  page: r.page,
   sourceMarkdown: r.source_markdown,
   sourceHash: r.source_hash,
   prompts: JSON.parse(r.prompts),
@@ -70,14 +67,31 @@ const toSection = (r: SectionRowDb): Section => ({
   stale: r.stale === 1,
 });
 
-export function listLessons(db: Db): LessonSummary[] {
+export interface LessonListItem extends LessonSummary {
+  hasFile: boolean;
+  /** Classes with at least one answer; every lesson can be taken again any time. */
+  timesTaken: number;
+  lastTakenAt: string | null;
+}
+
+export function listLessons(db: Db): LessonListItem[] {
   const rows = db
     .prepare(
-      `SELECT * FROM lessons
-       ORDER BY stale, level, course, series, unit, title`,
+      `SELECT l.*, f.lesson_id IS NOT NULL AS has_file, COUNT(s.id) AS times_taken, MAX(s.started_at) AS last_taken_at
+       FROM lessons l
+       LEFT JOIN lesson_files f ON f.lesson_id = l.id
+       LEFT JOIN sessions s ON s.lesson_id = l.id
+         AND EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.role = 'student')
+       GROUP BY l.id
+       ORDER BY l.stale, l.last_synced_at DESC, l.level, l.course, l.series, l.unit, l.title`,
     )
-    .all() as LessonRowDb[];
-  return rows.map(toLessonSummary);
+    .all() as (LessonRowDb & { has_file: number; times_taken: number; last_taken_at: string | null })[];
+  return rows.map((r) => ({
+    ...toLessonSummary(r),
+    hasFile: r.has_file === 1,
+    timesTaken: r.times_taken,
+    lastTakenAt: r.last_taken_at,
+  }));
 }
 
 export function getLesson(db: Db, id: string): Lesson | null {
@@ -86,12 +100,21 @@ export function getLesson(db: Db, id: string): Lesson | null {
   const sections = db
     .prepare("SELECT * FROM sections WHERE lesson_id = ? ORDER BY stale, position")
     .all(id) as SectionRowDb[];
-  return { ...toLessonSummary(row), sections: sections.map(toSection) };
+  const file = db.prepare("SELECT name, pages FROM lesson_files WHERE lesson_id = ?").get(id) as Lesson["file"] | undefined;
+  return { ...toLessonSummary(row), sections: sections.map(toSection), file: file ?? null };
 }
 
-export function findLessonByNotionPageId(db: Db, pageId: string): LessonSummary | null {
-  const row = db.prepare("SELECT * FROM lessons WHERE notion_page_id = ?").get(pageId) as LessonRowDb | undefined;
-  return row ? toLessonSummary(row) : null;
+/** The lesson made from exactly this file, if any. */
+export function findLessonByFile(db: Db, sha256: string): string | null {
+  const row = db.prepare("SELECT lesson_id FROM lesson_files WHERE sha256 = ?").get(sha256) as { lesson_id: string } | undefined;
+  return row?.lesson_id ?? null;
+}
+
+export function getLessonFile(db: Db, lessonId: string): { name: string; data: Buffer } | null {
+  const row = db.prepare("SELECT name, data FROM lesson_files WHERE lesson_id = ?").get(lessonId) as
+    | { name: string; data: Buffer }
+    | undefined;
+  return row ?? null;
 }
 
 export function getSection(db: Db, lessonId: string, sectionId: string): Section | null {
@@ -101,99 +124,82 @@ export function getSection(db: Db, lessonId: string, sectionId: string): Section
   return row ? toSection(row) : null;
 }
 
-export interface SnapshotInput {
-  notionPageId: string;
-  notionLastEditedAt: string;
-  parsed: ParsedTitle;
-  sections: BuiltSection[];
-  syncedAt: string;
+export interface NewSection {
+  kind: SectionKind;
+  title: string;
+  page: number | null;
+  sourceMarkdown: string;
+  sourceHash: string;
+  /** Null when the LLM still has to extract the questions from the source. */
+  content: SectionContent | null;
 }
 
-/**
- * Writes a fresh Notion snapshot for one lesson, keyed by Notion ids so that ids,
- * session progress and manual corrections survive re-syncs. A section whose source
- * changed goes back to `pending` extraction, or to `needs_review` if the user had
- * corrected it. Sections missing from Notion are marked stale, not deleted.
- */
-export function saveLessonSnapshot(db: Db, input: SnapshotInput): { id: string; created: boolean } {
+export interface NewLesson {
+  source: LessonSource;
+  meta: LessonMeta;
+  topic: string | null;
+  sections: NewSection[];
+  file: { name: string; data: Buffer; pages: number } | null;
+  addedAt: string;
+}
+
+/** Stores a lesson with its sections and PDF, all or nothing. */
+export function saveLesson(db: Db, input: NewLesson): string {
   return db.transaction(() => {
-    const existing = findLessonByNotionPageId(db, input.notionPageId);
-    const id = existing?.id ?? randomUUID();
-    const p = input.parsed;
+    const id = randomUUID();
     db.prepare(
-      `INSERT INTO lessons (id, notion_page_id, title, level, course, series, unit, total_units,
-                            notion_last_edited_at, last_synced_at, stale)
-       VALUES (@id, @notionPageId, @title, @level, @course, @series, @unit, @totalUnits,
-               @notionLastEditedAt, @syncedAt, 0)
-       ON CONFLICT (id) DO UPDATE SET
-         title = excluded.title, level = excluded.level, course = excluded.course,
-         series = excluded.series, unit = excluded.unit, total_units = excluded.total_units,
-         notion_last_edited_at = excluded.notion_last_edited_at,
-         last_synced_at = excluded.last_synced_at, stale = 0`,
-    ).run({
-      id,
-      notionPageId: input.notionPageId,
-      title: p.title,
-      level: p.level,
-      course: p.course,
-      series: p.series,
-      unit: p.unit,
-      totalUnits: p.totalUnits,
-      notionLastEditedAt: input.notionLastEditedAt,
-      syncedAt: input.syncedAt,
-    });
-
-    const current = new Map(
-      (
-        db.prepare("SELECT * FROM sections WHERE lesson_id = ?").all(id) as SectionRowDb[]
-      ).map((r) => [r.notion_block_id, r]),
-    );
+      `INSERT INTO lessons (id, source, title, level, course, series, unit, total_units, topic, last_synced_at)
+       VALUES (@id, @source, @title, @level, @course, @series, @unit, @totalUnits, @topic, @addedAt)`,
+    ).run({ id, source: input.source, ...input.meta, topic: input.topic, addedAt: input.addedAt });
     const insert = db.prepare(
-      `INSERT INTO sections (id, lesson_id, notion_block_id, position, kind, title, source_markdown,
-                             source_hash, resources)
-       VALUES (@id, @lessonId, @notionBlockId, @position, @kind, @title, @sourceMarkdown, @sourceHash, @resources)`,
+      `INSERT INTO sections (id, lesson_id, position, kind, title, page, source_markdown, source_hash,
+                             prompts, vocabulary, reference_answers, extraction_status)
+       VALUES (@id, @lessonId, @position, @kind, @title, @page, @sourceMarkdown, @sourceHash,
+               @prompts, @vocabulary, @referenceAnswers, @status)`,
     );
-    const update = db.prepare(
-      `UPDATE sections SET position = @position, kind = @kind, title = @title,
-         source_markdown = @sourceMarkdown, source_hash = @sourceHash, resources = @resources,
-         extraction_status = @extractionStatus, stale = 0
-       WHERE id = @id`,
+    input.sections.forEach(({ content, ...s }, position) =>
+      insert.run({
+        kind: s.kind,
+        title: s.title,
+        page: s.page,
+        sourceMarkdown: s.sourceMarkdown,
+        sourceHash: s.sourceHash,
+        id: randomUUID(),
+        lessonId: id,
+        position,
+        prompts: JSON.stringify(content?.prompts ?? []),
+        vocabulary: JSON.stringify(content?.vocabulary ?? []),
+        referenceAnswers: JSON.stringify(content?.referenceAnswers ?? []),
+        status: content ? "done" : "pending",
+      }),
     );
-    for (const s of input.sections) {
-      const row = current.get(s.notionBlockId);
-      current.delete(s.notionBlockId);
-      const values = { ...s, lessonId: id, resources: JSON.stringify(s.resources) };
-      if (!row) {
-        insert.run({ ...values, id: randomUUID() });
-        continue;
-      }
-      const changed = row.source_hash !== s.sourceHash;
-      const extractionStatus = !changed ? row.extraction_status : row.edited_by_user ? "needs_review" : "pending";
-      update.run({ ...values, id: row.id, extractionStatus });
+    if (input.file) {
+      const hash = createHash("sha256").update(input.file.data).digest("hex");
+      db.prepare("INSERT INTO lesson_files (lesson_id, name, sha256, pages, data) VALUES (?, ?, ?, ?, ?)").run(
+        id,
+        input.file.name,
+        hash,
+        input.file.pages,
+        input.file.data,
+      );
     }
-    const markStale = db.prepare("UPDATE sections SET stale = 1 WHERE id = ?");
-    for (const row of current.values()) markStale.run(row.id);
-
-    return { id, created: !existing };
+    return id;
   })();
 }
 
-/** Marks every Notion-backed lesson not in `keepPageIds` as stale; returns the affected lessons. */
-export function markMissingLessonsStale(db: Db, keepPageIds: Set<string>): LessonSummary[] {
-  const rows = db
-    .prepare("SELECT * FROM lessons WHERE notion_page_id IS NOT NULL AND stale = 0")
-    .all() as LessonRowDb[];
-  const missing = rows.filter((r) => !keepPageIds.has(r.notion_page_id!));
-  const mark = db.prepare("UPDATE lessons SET stale = 1 WHERE id = ?");
-  db.transaction(() => missing.forEach((r) => mark.run(r.id)))();
-  return missing.map((r) => toLessonSummary({ ...r, stale: 1 }));
+export function renameLesson(db: Db, id: string, title: string): boolean {
+  return db.prepare("UPDATE lessons SET title = ? WHERE id = ?").run(title, id).changes > 0;
 }
 
-export function markLessonStale(db: Db, id: string): void {
-  db.prepare("UPDATE lessons SET stale = 1 WHERE id = ?").run(id);
+/** Deletes a lesson with its PDF, sections and every class taken with it. */
+export function deleteLesson(db: Db, id: string): boolean {
+  return db.transaction(() => {
+    db.prepare("DELETE FROM sessions WHERE lesson_id = ?").run(id);
+    return db.prepare("DELETE FROM lessons WHERE id = ?").run(id).changes > 0;
+  })();
 }
 
-/** Stores a manual correction (FR-02); it is never silently overwritten by later syncs. */
+/** Stores a manual correction (FR-02); extraction never overwrites it. */
 export function updateSectionContent(db: Db, lessonId: string, sectionId: string, content: SectionContent): Section | null {
   const result = db
     .prepare(
@@ -213,7 +219,7 @@ export function updateSectionContent(db: Db, lessonId: string, sectionId: string
 
 /**
  * Stores an LLM extraction result (or its failure) for the section source it was made from.
- * Does nothing if the section was re-synced with a different source meanwhile.
+ * Does nothing if the section no longer has that source.
  */
 export function saveExtraction(db: Db, sectionId: string, sourceHash: string, content: SectionContent | null): boolean {
   const result = content
@@ -234,23 +240,4 @@ export function saveExtraction(db: Db, sectionId: string, sourceHash: string, co
         .prepare("UPDATE sections SET extraction_status = 'failed' WHERE id = ? AND source_hash = ?")
         .run(sectionId, sourceHash);
   return result.changes > 0;
-}
-
-/** Keeps the user's correction for a section whose Notion source changed (`needs_review` → `done`). */
-export function keepSectionCorrection(db: Db, lessonId: string, sectionId: string): Section | null {
-  const result = db
-    .prepare(
-      `UPDATE sections SET extraction_status = 'done'
-       WHERE id = ? AND lesson_id = ? AND extraction_status = 'needs_review'`,
-    )
-    .run(sectionId, lessonId);
-  return result.changes ? getSection(db, lessonId, sectionId) : null;
-}
-
-/** True if `blockId` is a file resource of some synced section, so the app only proxies its own files. */
-export function isKnownResourceBlock(db: Db, blockId: string): boolean {
-  const rows = db
-    .prepare("SELECT resources FROM sections WHERE instr(resources, ?) > 0")
-    .all(blockId) as { resources: string }[];
-  return rows.some((r) => (JSON.parse(r.resources) as { blockId: string }[]).some((res) => res.blockId === blockId));
 }

@@ -9,6 +9,8 @@ export interface CompletionRequest {
   json?: boolean;
   maxTokens?: number;
   temperature?: number;
+  /** Overrides the provider's default timeout, for long outputs. */
+  timeoutMs?: number;
   /** Short label for usage logs, e.g. "turn" or "extract"; never the content itself. */
   purpose: string;
 }

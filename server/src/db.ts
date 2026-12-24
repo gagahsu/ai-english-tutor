@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 export type Db = Database.Database;
 
 // Append-only: each entry runs once, tracked by PRAGMA user_version.
-const migrations: string[] = [
+export const migrations: string[] = [
   `
   CREATE TABLE lessons (
     id                    TEXT PRIMARY KEY,
@@ -94,6 +94,21 @@ const migrations: string[] = [
   -- After-class summary (FR-11), JSON; null until the session is finished.
   ALTER TABLE sessions ADD COLUMN summary TEXT;
   CREATE INDEX sessions_lesson ON sessions (lesson_id, started_at);
+  `,
+  `
+  -- PDF handouts replace the Notion sync. Lessons synced earlier keep source 'notion'; the
+  -- notion_* columns are no longer written, and last_synced_at holds the time a lesson was added.
+  ALTER TABLE lessons ADD COLUMN source TEXT NOT NULL DEFAULT 'notion';
+  ALTER TABLE sections ADD COLUMN page INTEGER;
+  UPDATE sections SET extraction_status = 'done' WHERE extraction_status = 'needs_review';
+
+  CREATE TABLE lesson_files (
+    lesson_id TEXT PRIMARY KEY REFERENCES lessons(id) ON DELETE CASCADE,
+    name      TEXT NOT NULL,
+    sha256    TEXT NOT NULL UNIQUE,
+    pages     INTEGER NOT NULL,
+    data      BLOB NOT NULL
+  );
   `,
 ];
 

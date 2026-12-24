@@ -1,121 +1,67 @@
 import { describe, expect, it } from "vitest";
 import { buildSections, sectionKind } from "../src/lessons/sections.js";
-import { blocksToMarkdown } from "../src/notion/markdown.js";
-import { block, rt, sampleLessonBlocks, toggleH1 } from "./fixtures.js";
+import { lessonMeta } from "../src/lessons/title.js";
+import { readPdf, type PdfPage } from "../src/pdf/read.js";
+import { samplePdf } from "./fixtures.js";
+
+const page = (number: number, ...lines: [string, number][]): PdfPage => ({ number, lines: lines.map(([text, size]) => ({ text, size })) });
+const FILLER: [string, number] = ["Some ordinary body text on this page.", 16];
 
 describe("buildSections", () => {
-  const { sections, warnings } = buildSections("page-1", sampleLessonBlocks());
-  const byTitle = (t: string) => sections.find((s) => s.title === t)!;
-
-  it("splits on top-level heading_1 and keeps original titles in order", () => {
-    expect(sections.map((s) => s.title)).toEqual([
-      "Learning materials",
-      "Warm-up",
-      "Short Talk",
-      "Vocabulary",
-      "GROUP ACTIVITY",
-      "Gramma",
+  it("splits a real PDF by page titles, without the cover, logo and page numbers", async () => {
+    const { cover, sections } = buildSections(await readPdf(await samplePdf()));
+    expect(cover.map((l) => l.text)).toEqual(["Weekend Plans"]);
+    expect(sections.map(({ title, kind, page, sourceMarkdown }) => ({ title, kind, page, sourceMarkdown }))).toEqual([
+      // The untitled page 3 continues Reading.
+      { title: "Reading", kind: "reading", page: 2, sourceMarkdown: "Fill in the blank\nTom goes to the ______ every Sunday.\nHe buys fresh fruit there." },
+      { title: "Conversation", kind: "conversation", page: 4, sourceMarkdown: "Amy: What are you doing on Saturday?\nBen: I am going hiking." },
+      { title: "Will You Press It?", kind: "other", page: 5, sourceMarkdown: "You can fly but only at night." },
     ]);
-    expect(sections.map((s) => s.position)).toEqual([0, 1, 2, 3, 4, 5]);
-    expect(warnings).toEqual([]);
   });
 
-  it("maps known names (including typos) to kinds", () => {
-    expect(sections.map((s) => s.kind)).toEqual([
-      "learning-materials",
-      "warm-up",
-      "short-talk",
-      "vocabulary",
-      "group-activity",
-      "grammar",
+  it("joins repeated titles and practice pages to the same section", () => {
+    const { sections } = buildSections([
+      page(1, ["Grammar", 32], FILLER),
+      page(2, ["Grammar", 32], ["This phone is ____ slow.", 16]),
+      page(3, ["Practice", 32], ["The bag is ____ heavy.", 16]),
     ]);
+    expect(sections).toHaveLength(1);
+    expect(sections[0]!.sourceMarkdown).toContain("This phone is ____ slow.\nPractice\nThe bag is ____ heavy.");
+  });
+
+  it("does not take an agenda or a section name in running text for a title", () => {
+    const { sections } = buildSections([
+      page(1, ["Reading", 32], FILLER),
+      page(2, ["Reading", 20], ["Conversation", 20], ["Grammar", 20], FILLER),
+      page(3, ["Vocabulary", 16], FILLER),
+    ]);
+    expect(sections.map((s) => s.title)).toEqual(["Reading"]);
+  });
+
+  it("keeps content that comes before any title, and reports pages without text", () => {
+    const { sections, emptyPages } = buildSections([page(1, FILLER)]);
+    expect(sections[0]).toMatchObject({ title: "Introduction", kind: "other", page: 1 });
+    expect(emptyPages).toEqual([]);
+    expect(buildSections([page(1, FILLER), page(2)]).emptyPages).toEqual([2]);
+  });
+
+  it("maps known names, including typos, to kinds", () => {
+    expect(sectionKind("Gramma")).toBe("grammar");
     expect(sectionKind("Statement Debate")).toBe("debate");
     expect(sectionKind("Role Play")).toBe("other");
   });
-
-  it("attaches stray top-level blocks to the preceding section", () => {
-    expect(byTitle("GROUP ACTIVITY").sourceMarkdown).toBe("Describe the pictures.\nSPEAKING: What items are prohibited?");
-  });
-
-  it("drops template leftovers whose body only repeats the title", () => {
-    expect(sections.find((s) => s.title === "Extended Learning")).toBeUndefined();
-  });
-
-  it("keeps a materials-only section and does not store hosted file URLs", () => {
-    const materials = byTitle("Learning materials");
-    expect(materials.resources).toEqual([
-      { kind: "pdf", blockId: expect.any(String), name: "worksheet.pdf", url: undefined, hosted: true },
-    ]);
-    expect(materials.sourceMarkdown).not.toContain("s3.example.com");
-  });
-
-  it("renders nested lists as indented Markdown", () => {
-    expect(byTitle("Vocabulary").sourceMarkdown).toBe(
-      "- a) suitcase：行李箱\n1. ( a ) A bag for clothes.\n  - 答案：a) suitcase",
-    );
-  });
-
-  it("puts content before the first heading into an Introduction section keyed by the page id", () => {
-    const result = buildSections("page-1", [block("paragraph", "Hello"), toggleH1("Warm-up", [block("paragraph", "Hi")])]);
-    expect(result.sections[0]).toMatchObject({ notionBlockId: "page-1", title: "Introduction", kind: "other" });
-  });
-
-  it("gives the same hash for the same content and a different one when it changes", () => {
-    const again = buildSections("page-1", sampleLessonBlocks()).sections;
-    expect(again.map((s) => s.sourceHash)).toEqual(sections.map((s) => s.sourceHash));
-    const edited = sampleLessonBlocks();
-    edited[1] = toggleH1("Warm-up", [block("paragraph", "Changed")]);
-    expect(buildSections("page-1", edited).sections[1]!.sourceHash).not.toBe(sections[1]!.sourceHash);
-  });
 });
 
-describe("blocksToMarkdown", () => {
-  it("numbers consecutive list items and restarts after other blocks", () => {
-    const { markdown } = blocksToMarkdown([
-      block("numbered_list_item", "a"),
-      block("numbered_list_item", "b"),
-      block("paragraph", "x"),
-      block("numbered_list_item", "c"),
-    ]);
-    expect(markdown).toBe("1. a\n2. b\nx\n1. c");
+describe("lessonMeta", () => {
+  it("reads the course code and title from a cover", () => {
+    const cover = [{ text: "主修會話A2z第5堂", size: 24 }, { text: "週末計畫", size: 40 }, { text: "Weekend Plans", size: 20 }];
+    expect(lessonMeta("A2z5(v1).pdf", cover)).toEqual({
+      title: "主修會話A2z第5堂 週末計畫 Weekend Plans", level: "A2", course: "主修會話", series: "z", unit: 5, totalUnits: null,
+    });
   });
 
-  it("keeps only http(s) links and annotations", () => {
-    const { markdown } = blocksToMarkdown([
-      { id: "b1", type: "paragraph", paragraph: { rich_text: [
-        { plain_text: "site", href: "https://example.com" },
-        { plain_text: " bad", href: "javascript:alert(1)" },
-        { plain_text: " bold", annotations: { bold: true } },
-      ] } },
-    ]);
-    expect(markdown).toBe("[site](https://example.com) bad **bold**");
-  });
-
-  it("warns about unsupported blocks and embeds but keeps going", () => {
-    const { markdown, warnings, resources } = blocksToMarkdown([
-      { id: "u1", type: "unsupported", unsupported: {} },
-      { id: "e1", type: "embed", embed: { url: "https://example.com/e" } },
-      block("quote", "line1\nline2"),
-    ]);
-    expect(warnings).toHaveLength(2);
-    expect(resources).toEqual([{ kind: "link", blockId: "e1", url: "https://example.com/e", hosted: false }]);
-    expect(markdown).toBe("<https://example.com/e>\n> line1\n> line2");
-  });
-
-  it("flattens column layouts", () => {
-    const { markdown } = blocksToMarkdown([
-      { id: "c", type: "column_list", column_list: {}, children: [
-        { id: "c1", type: "column", column: {}, children: [block("paragraph", "left")] },
-        { id: "c2", type: "column", column: {}, children: [block("paragraph", "right")] },
-      ] },
-    ]);
-    expect(markdown).toBe("left\nright");
-  });
-
-  it("renders table rows", () => {
-    const table = { id: "t", type: "table", table: {}, children: [
-      { id: "r1", type: "table_row", table_row: { cells: [rt("word"), rt("意思")] } },
-    ] };
-    expect(blocksToMarkdown([table]).markdown).toBe("| word | 意思 |");
+  it("prefers a file name in the course format, and falls back to the file name", () => {
+    expect(lessonMeta("A2 基礎會話z 1／10.pdf".replace("／", "/"), [])).toMatchObject({ level: "A2", series: "z", unit: 1, totalUnits: 10 });
+    expect(lessonMeta("my notes.pdf", [])).toMatchObject({ title: "my notes", level: null });
   });
 });

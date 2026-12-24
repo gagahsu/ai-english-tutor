@@ -1,4 +1,4 @@
-import type { Lesson, Section } from "../lessons/types.js";
+import type { Lesson, LessonSource, Section } from "../lessons/types.js";
 import type { ChatMessage } from "../llm/provider.js";
 import type { Settings } from "../settings.js";
 import { MAX_FOLLOW_UPS, type Step, type TurnPlan } from "./controller.js";
@@ -46,6 +46,7 @@ Chinese help:
   beaches in Okinawa because the water was so clear. Can you try saying that?". Put the sentence in
   assistance.english and a short zh-TW note in assistance.zhExplanation. Use intent "chinese_assistance" and
   nextAction "repeat_or_skip". If the Chinese is ambiguous, ask what they mean first instead.
+- Exception: when you asked what a word means, a Chinese meaning is a normal answer (intent "answer").
 - If the student asks for the English of a word or thing (e.g. 「目的地的英文怎麼說？」), they want that word
   ("destination"), not a translation of their question. Give the word or short phrase, e.g. teacherReply
   "It's destination. Can you say it in a sentence?", with assistance.english "destination", intent
@@ -74,9 +75,9 @@ question; "correct" = fix one blocking error; "advance" = the question is done a
 given by the controller; "end" = the lesson ends and your reply says goodbye.`;
 }
 
-function material(section: Section): string {
-  // Warm-up notes are the student's diary from an earlier class: background for small talk, not a quiz.
-  if (section.kind === "warm-up") {
+function material(section: Section, source: LessonSource): string {
+  // Notion warm-up notes are the student's diary from an earlier class: background for small talk, not a quiz.
+  if (section.kind === "warm-up" && (source === "notion" || !section.sourceMarkdown)) {
     const diary = section.referenceAnswers.length
       ? section.referenceAnswers.map((r) => `- ${r.answer}`).join("\n")
       : section.sourceMarkdown;
@@ -102,6 +103,9 @@ function material(section: Section): string {
       ...section.referenceAnswers.map((r) => `- ${r.prompt ? `${r.prompt} -> ` : ""}${r.answer}`),
     );
   }
+  if (source !== "notion") {
+    lines.push("Text of the handout the student is looking at (blanks may be filled in here; do not reveal them):", section.sourceMarkdown);
+  }
   return lines.join("\n").slice(0, MAX_MATERIAL_CHARS);
 }
 
@@ -111,6 +115,10 @@ const describeStep = (s: Step) =>
     : s.section.kind === "warm-up"
       ? "one open question about the student's recent life"
       : `one question of your choice based on the "${s.section.title}" material`;
+
+/** "What does 'flexible' mean?": in class a Chinese meaning is a correct answer, not a request for help. */
+export const asksMeaning = (question: string | null | undefined) =>
+  /\bwhat\s+(?:does|do|did|is|are)\b(?!\s+you\b)[^?]*\bmean(?:ing)?\b|\bmeaning of\b/i.test(question ?? "");
 
 export const hasChinese = (text: string) => /\p{Script=Han}/u.test(text);
 
@@ -125,7 +133,7 @@ export function wordRequest(text: string): string | null {
   );
 }
 
-function controllerInstructions(plan: TurnPlan, student: TurnInput | undefined): string {
+function controllerInstructions(plan: TurnPlan, student: TurnInput | undefined, lastQuestion: string | null): string {
   const { current, next } = plan;
   const total = current.section.prompts.length;
   const lines = [
@@ -158,6 +166,10 @@ function controllerInstructions(plan: TurnPlan, student: TurnInput | undefined):
     lines.push(
       `The student is asking for the English word for 「${asked}」. Reply "It's <the English word>." and ask them to use it in a sentence. Put only that English word or short phrase in assistance.english (no Chinese, not a sentence about asking), with intent "chinese_assistance" and nextAction "repeat_or_skip".`,
     );
+  } else if (hasChinese(student.text) && asksMeaning(lastQuestion)) {
+    lines.push(
+      "You asked what a word means and the student answered with Chinese. That is a proper answer, not Chinese help: use intent \"answer\" and no assistance. If the meaning is right, say so and go on; if it is wrong, give a simple hint.",
+    );
   } else if (hasChinese(student.text)) {
     lines.push(
       'The student\'s latest message contains Chinese. Unless it only asks to repeat, skip or stop, reply with Chinese help: intent "chinese_assistance", nextAction "repeat_or_skip", and one full English sentence for everything they said.',
@@ -170,6 +182,8 @@ function controllerInstructions(plan: TurnPlan, student: TurnInput | undefined):
   }
   return lines.join("\n");
 }
+
+export const lastTeacherText = (history: TurnRecord[]) => history.findLast((t) => t.role === "teacher")?.teacherText ?? null;
 
 export interface TeacherPromptInput {
   lesson: Lesson;
@@ -185,8 +199,8 @@ export function buildTeacherMessages({ lesson, plan, settings, history, student 
   if (plan.next && plan.next.section.id !== plan.current.section.id) sections.push(plan.next.section);
   const context = [
     `Lesson: ${lesson.title}`,
-    ...sections.map((s) => `--- Section "${s.title}" ---\n${material(s)}`),
-    `--- Controller instructions ---\n${controllerInstructions(plan, student)}`,
+    ...sections.map((s) => `--- Section "${s.title}" ---\n${material(s, lesson.source)}`),
+    `--- Controller instructions ---\n${controllerInstructions(plan, student, lastTeacherText(history))}`,
   ].join("\n\n");
 
   const messages: ChatMessage[] = [{ role: "system", content: `${teacherSystemPrompt(settings)}\n\n${context}` }];

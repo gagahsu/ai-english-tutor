@@ -152,8 +152,29 @@ a {
 .services p {
   margin: 0.2rem 0;
 }
-.sync {
+.add-lesson {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 1rem;
   margin: 1rem 0;
+}
+.add-lesson > .panel {
+  align-self: stretch;
+}
+.add-lesson label {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.6rem 0;
+}
+.add-lesson input[type="text"] {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.4rem 0.5rem;
+  min-width: 0;
+}
+.add-lesson input[type="file"] {
+  max-width: 100%;
 }
 .warnings {
   color: var(--warn);
@@ -165,21 +186,26 @@ a {
   display: grid;
   gap: 0.5rem;
 }
-.lesson-list a {
+.lesson-list li {
   display: flex;
-  justify-content: space-between;
-  padding: 0.8rem 1rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  padding: 0.7rem 1rem;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 10px;
-  text-decoration: none;
-  color: var(--text);
 }
-.lesson-list a:hover {
-  border-color: var(--accent);
+.lesson-list .info {
+  flex: 1 1 260px;
+  min-width: 0;
 }
-.lesson-list a.stale {
-  opacity: 0.6;
+.lesson-list .title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.lesson-list .info .hint {
+  display: block;
 }
 .tag {
   font-size: 0.8rem;
@@ -340,6 +366,10 @@ a {
   display: grid;
   gap: 0.6rem;
 }
+/* Scrolling to the newest message must clear the fixed control bar. */
+.log-end {
+  scroll-margin-bottom: 12rem;
+}
 .msg {
   max-width: 85%;
   padding: 0.5rem 0.8rem;
@@ -452,6 +482,53 @@ a {
   background: var(--bg);
 }
 
+/* A PDF lesson puts the handout in the middle, as in a shared-screen class. */
+.classroom-grid.with-handout {
+  grid-template-columns: 220px minmax(0, 1.4fr) minmax(320px, 1fr);
+}
+.with-handout > .sections-panel {
+  grid-column: 1;
+  grid-row: 1;
+}
+.with-handout > .notes-panel {
+  grid-column: 1;
+  grid-row: 2;
+}
+.with-handout > .handout-panel {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+}
+.with-handout > .chat-panel {
+  grid-column: 3;
+  grid-row: 1 / span 3;
+}
+.with-handout {
+  grid-template-rows: auto auto 1fr;
+}
+.handout-panel {
+  position: sticky;
+  top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  height: calc(100dvh - 15rem);
+  min-height: 320px;
+}
+.handout-panel iframe {
+  flex: 1;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.handout-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+}
+
 /* ---------- history and summary ---------- */
 
 .resume {
@@ -535,8 +612,9 @@ a.button {
   .tabs button {
     flex: 1;
   }
-  .classroom-grid {
-    grid-template-columns: 1fr;
+  .classroom-grid,
+  .classroom-grid.with-handout {
+    display: block;
     padding: 0.75rem;
     padding-bottom: 13rem;
   }
@@ -547,6 +625,12 @@ a.button {
   .classroom-grid[data-tab="chat"] > .chat-panel,
   .classroom-grid[data-tab="notes"] > .notes-panel {
     display: block;
+  }
+  .classroom-grid[data-tab="material"] > .handout-panel {
+    display: flex;
+    position: static;
+    margin-top: 0.75rem;
+    height: 60dvh;
   }
   .classroom-header .back {
     font-size: 0.9rem;

@@ -14,13 +14,27 @@ export interface Settings {
 export interface LessonSummary {
   id: string;
   title: string;
+  /** `notion` lessons were synced before PDFs replaced Notion. */
+  source: "pdf" | "generated" | "notion";
   level: string | null;
   course: string | null;
   series: string | null;
   unit: number | null;
   totalUnits: number | null;
   stale: boolean;
-  lastSyncedAt: string;
+  addedAt: string;
+}
+
+export interface LessonListItem extends LessonSummary {
+  hasFile: boolean;
+  timesTaken: number;
+  lastTakenAt: string | null;
+}
+
+export interface ImportResult {
+  lesson: Lesson;
+  duplicate: boolean;
+  warnings: string[];
 }
 
 export interface Resource {
@@ -33,13 +47,16 @@ export interface LessonSection {
   id: string;
   kind: string;
   title: string;
+  /** First page in the PDF; null when the section is not in it. */
+  page: number | null;
   prompts: string[];
   vocabulary: { term: string; meaningZh?: string }[];
   resources: Resource[];
-  extractionStatus: "pending" | "done" | "failed" | "needs_review";
+  extractionStatus: "pending" | "done" | "failed";
 }
 
 export interface Lesson extends LessonSummary {
+  file: { name: string; pages: number } | null;
   sections: LessonSection[];
 }
 
@@ -126,16 +143,10 @@ export interface Exchange {
   session: SessionProgress;
 }
 
-export interface SyncResult {
-  lessons: { id: string; title: string; status: string }[];
-  warnings: { lessonTitle?: string; message: string }[];
-}
-
 export interface ServiceStatus {
   configured: boolean;
   ok?: boolean;
   model?: string;
-  databaseTitle?: string;
   error?: { code: string; message: string };
 }
 
@@ -157,8 +168,8 @@ async function request<T>(method: string, path: string, body?: unknown, timeoutM
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined ? undefined : { "Content-Type": body instanceof Blob ? "application/pdf" : "application/json" },
+      body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
       signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
     });
   } catch (err) {
@@ -175,12 +186,20 @@ async function request<T>(method: string, path: string, body?: unknown, timeoutM
   return data as T;
 }
 
+/** The lesson's PDF; `page` opens the browser viewer there. */
+export const pdfUrl = (lessonId: string, page?: number | null) =>
+  `/api/lessons/${encodeURIComponent(lessonId)}/pdf${page ? `#page=${page}&view=FitH&navpanes=0` : ""}`;
+
 export const api = {
-  notionStatus: () => request<ServiceStatus>("GET", "/api/notion/status"),
   llmStatus: () => request<ServiceStatus>("GET", "/api/llm/status"),
-  listLessons: () => request<{ lessons: LessonSummary[] }>("GET", "/api/lessons").then((r) => r.lessons),
+  listLessons: () => request<{ lessons: LessonListItem[] }>("GET", "/api/lessons").then((r) => r.lessons),
   getLesson: (id: string) => request<Lesson>("GET", `/api/lessons/${encodeURIComponent(id)}`),
-  syncLessons: () => request<SyncResult>("POST", "/api/lessons/sync"),
+  importPdf: (file: File) => request<ImportResult>("POST", `/api/lessons/import?filename=${encodeURIComponent(file.name)}`, file),
+  // Writing a whole lesson takes a minute or so; the server has its own timeout.
+  generateLesson: (input: { topic: string; level?: string; notes?: string }) =>
+    request<{ lesson: Lesson }>("POST", "/api/lessons/generate", input).then((r) => r.lesson),
+  renameLesson: (id: string, title: string) => request<Lesson>("PATCH", `/api/lessons/${encodeURIComponent(id)}`, { title }),
+  deleteLesson: (id: string) => request<null>("DELETE", `/api/lessons/${encodeURIComponent(id)}`),
   extractLesson: (id: string) => request<unknown>("POST", `/api/lessons/${encodeURIComponent(id)}/extract`, {}),
   getSettings: () => request<Settings>("GET", "/api/settings"),
   updateSettings: (patch: Partial<Settings>) => request<Settings>("PUT", "/api/settings", patch),

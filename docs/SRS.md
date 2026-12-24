@@ -1,12 +1,14 @@
 # AI 英文家教網站 — 軟體需求規格書（SRS）
 
-版本 v1.1 \| 日期：2026-10-23 \| 狀態：開發基準／待實作
+版本 v1.3 \| 日期：2026-12-24 \| 狀態：開發基準／待實作
 
 v1.1 變更：教材來源由「Notion HTML / Markdown 匯出檔」改為「Notion API 單向同步」；檔案匯入降為 P1 備援（FR-01、FR-16、§6、§7、NFR-04、AT-01、AT-13、§12、§13）。
 
 v1.2 變更：依實際 Notion 頁面結構，改為「整頁教材僅存後端＋學生可見內容白名單」；同步時以 LLM 抽取章節結構化欄位，可人工修正（FR-02、§6.2、§6.4、§7、AT-01、§13）。
 
-產品目標：使用既有 Notion 英文課程筆記，打造免費優先、以口說練習為核心、可持續複習的 AI 英文老師網站。
+v1.3 變更：教材來源改為 PDF（匯入或由 AI 製作），移除 Notion 同步；新增 FR-17 至 FR-19、AT-14 至 AT-16 與 §6.5。**本文件其他段落若仍提到 Notion 同步（FR-01、FR-16、§6.1–6.3、AT-01、AT-13 等），一律以 v1.3 為準，僅保留作為歷史紀錄。**
+
+產品目標：使用 PDF 英文講義，打造免費優先、以口說練習為核心、可持續複習的 AI 英文老師網站。
 
 # 0. 文件定義與優先級
 
@@ -71,6 +73,9 @@ v1.2 變更：依實際 Notion 頁面結構，改為「整頁教材僅存後端�
 | FR-14 | P1   | 多課程管理、章節進度條、複習歷史、搜尋及課程重新整理。                                 |
 | FR-15 | P2   | 自動偵測回答結束；更穩定的中英混合語音辨識及品質更好的語音引擎。                       |
 | FR-16 | P1   | 檔案匯入備援：匯入 Notion 匯出的 HTML / Markdown / ZIP（HTML 消毒、ZIP 防路徑穿越與壓縮炸彈），供無法使用 Notion API 時使用。 |
+| FR-17 | P0   | 匯入 PDF：一份 PDF 為一堂課，可一次選多份；重複的檔案不重複建立；無法讀取時說明原因。取代 FR-01 與 FR-16。 |
+| FR-18 | P0   | AI 製作教材：輸入主題（可加程度與想練習的重點），產生完整課程與 PDF 講義；講義不印答案。 |
+| FR-19 | P0   | 教材庫：永久保存每份 PDF 原檔與上課紀錄，顯示上過幾次，任何一堂課隨時可從頭重上；可改名、下載、刪除。 |
 
 # 4. AI 老師教學行為規格
 
@@ -110,6 +115,8 @@ v1.2 變更：依實際 Notion 頁面結構，改為「整頁教材僅存後端�
 • TTS 只朗讀英文示範；畫面可顯示繁體中文簡短說明。
 
 • 邀請使用者跟讀一次，允許跳過；勿將中文求助視為答錯。
+
+• 例外：老師問的是單字意思（What does … mean?）時，中文意思就是正常答案，不進入中文求助。
 
 • 完成練習後恢復原問題或適當追問，不得遺失章節狀態。
 
@@ -179,23 +186,32 @@ Notion 原始章節名稱需保留。例如樣本「A2 基礎會話c 3/10」包�
 - 學生端白名單：課程標題、章節標題、`prompts`、`vocabulary` 的單字表、Learning materials 連結。`sourceMarkdown`、`referenceAnswers` 及其他欄位只在後端使用，不由學生端 API 輸出。
 - 教材中含學生個人生活內容（例如 Warm-up 日記），會隨課程內容傳給 LLM 供應商；需依 §9 在介面標示第三方資料傳輸。
 
+## 6.5 PDF 教材（v1.3，取代 §6.1–6.2）
+
+- 匯入：讀取每頁文字與字級，以頁面大標題切分章節（Reading、Conversation、Grammar…）；沒有標題、標題重複或名為 Practice 的頁面併入前一章節；未知標題建立為 `other`，不丟棄內容。重複出現的頁首與頁碼會移除。
+- 講義通常沒有 Warm-up，匯入時自動補上固定的閒聊開場。
+- 題目、字彙與答案沿用 §6.4，於第一次上課前以 LLM 抽取；講義多半沒有答案，由 LLM 依內容推導，無法得知的題目（例如影片聽寫）略過。
+- 製作：LLM 一次產生結構化課程（schema 驗證、失敗重試一次），後端排版成 16:9 PDF。答案只存於 `referenceAnswers`，不印在 PDF。
+- PDF 原檔存於 SQLite（`lesson_files`，以 SHA-256 判斷重複），上限 40 MB、100 頁。
+- 限制：掃描檔或圖片頁沒有文字可讀，整份無文字時拒絕匯入，部分頁面無文字時列出警告；不支援 OCR。
+- 舊的 Notion 課程與紀錄保留在資料庫中，仍可上課，但不再同步。
+
 # 7. 系統架構與 API
 
 建議：React + Vite + TypeScript（前端） / Node.js + Express（後端） / SQLite（本機儲存） / Mistral（LLM），並以 LLM Provider Adapter 隔離廠商。
 
-> Browser (UI + STT + TTS) ⇄ Node API (auth/config/session/prompt) ⇄ Mistral LLM
+> Browser (UI + STT + TTS) ⇄ Node API (config/session/prompt/PDF) ⇄ Mistral LLM
 >
-> ⇅ SQLite（課程快照、對話、設定）
->
-> Node API → Notion API（僅同步時，唯讀）
+> ⇅ SQLite（課程、PDF 原檔、對話、設定）
 
 | Endpoint                      | 用途                                           |
 |-------------------------------|------------------------------------------------|
-| GET /api/notion/status        | 檢查 Notion Token 是否設定、是否可連線         |
-| POST /api/lessons/sync        | 同步「Language bar」資料庫（資料庫 ID 存於 `NOTION_LESSONS_DATABASE_ID`，也可傳入連結），回傳警告與課程清單 |
-| POST /api/lessons/:id/sync    | 重新同步單一課程                               |
+| POST /api/lessons/import | 匯入 PDF（request body 為檔案本身，`?filename=`） |
+| POST /api/lessons/generate | 依主題製作教材與 PDF |
+| GET /api/lessons/:id/pdf | 開啟或下載（`?download=1`）PDF 原檔 |
+| PATCH /api/lessons/:id | 改名 |
+| DELETE /api/lessons/:id | 刪除教材與其上課紀錄 |
 | PUT /api/lessons/:id/sections/:sectionId | 人工修正 LLM 抽取的題目、字彙與參考答案 |
-| POST /api/lessons/import      | （P1）檔案匯入備援：HTML、Markdown 或 ZIP      |
 | GET /api/lessons              | 列出可上課教材                                 |
 | GET /api/lessons/:id          | 讀取教材與章節（只輸出 §6.4 白名單欄位）       |
 | POST /api/sessions            | 開始課程、載入設定與進度                       |
@@ -261,6 +277,9 @@ Notion 原始章節名稱需保留。例如樣本「A2 基礎會話c 3/10」包�
 | AT-11 | TTS 失敗              | 文字內容仍顯示且可繼續上課                       |
 | AT-12 | 完成課程              | 保存章節狀態及課後回饋；重新開啟可查閱           |
 | AT-13 | Notion Token 無效/頁面未分享/Notion 斷線 | 顯示明確錯誤與分享設定指引；已同步的課程仍可正常上課 |
+| AT-14 | 匯入 PDF 講義 | 章節與講義標題一致；同一檔案再匯入不重複建立；掃描檔顯示明確原因。取代 AT-01、AT-13 |
+| AT-15 | 製作教材 | 輸入主題後得到可開啟的 PDF 與可直接上課的課程；PDF 與學生端 API 不含答案 |
+| AT-16 | 重上課程 | 上完的課可從頭再上，前次紀錄與摘要保留；上課時講義翻到目前章節 |
 
 # 12. 開發里程碑與定義
 

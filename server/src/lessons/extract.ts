@@ -1,28 +1,22 @@
-import { z } from "zod";
 import type { Db } from "../db.js";
 import { AppError } from "../errors.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { completeStructured } from "../llm/structured.js";
 import { getLesson, saveExtraction } from "./repository.js";
-import { sectionContentSchema, type ExtractionStatus, type Section, type SectionContent } from "./types.js";
+import { sectionContentSchema, type ExtractionStatus, type Lesson, type LessonSource, type Section, type SectionContent, type SectionKind } from "./types.js";
 
 // Sections that only hold links or leftovers; nothing to ask about.
 const SKIPPED_KINDS = new Set(["learning-materials"]);
 const MAX_SOURCE_CHARS = 12_000;
 
-// Warm-up is small talk about the student's week. Its notes are an old diary entry, which the
-// teacher keeps as background (referenceAnswers) instead of turning it into quiz questions.
+// Warm-up is small talk about the student's week. In Notion lessons its notes are an old diary entry,
+// which the teacher keeps as background (referenceAnswers) instead of turning it into quiz questions.
 export const WARM_UP_PROMPTS = ["How was your week?", "What did you do last weekend?", "What are your plans for this week?"];
 
 const extractionSchema = sectionContentSchema.extend({
   prompts: sectionContentSchema.shape.prompts.max(40),
   vocabulary: sectionContentSchema.shape.vocabulary.max(80),
   referenceAnswers: sectionContentSchema.shape.referenceAnswers.max(60),
-});
-
-export const extractRequestSchema = z.object({
-  /** Sections in `needs_review` the user chose to re-extract, discarding their correction. */
-  reextract: z.array(z.string()).default([]),
 });
 
 export interface ExtractResult {
@@ -32,34 +26,30 @@ export interface ExtractResult {
 const running = new Set<string>();
 
 /**
- * Runs the one-time LLM extraction (SRS §6.4) for a lesson's sections that are `pending`
- * or `failed`, plus `needs_review` ones listed in `reextract`. Each section is saved as soon
+ * Runs the one-time LLM extraction (SRS §6.4) for a lesson's sections that are `pending` or
+ * `failed`. Each section is saved as soon
  * as it is done, so a call interrupted by a rate limit resumes where it stopped.
  */
-export async function extractLesson(db: Db, llm: LlmProvider, lessonId: string, reextract: string[] = []): Promise<ExtractResult> {
+export async function extractLesson(db: Db, llm: LlmProvider, lessonId: string): Promise<ExtractResult> {
   if (running.has(lessonId)) throw new AppError(409, "EXTRACTION_IN_PROGRESS", "這堂課正在整理教材，請稍候。");
   const lesson = getLesson(db, lessonId);
   if (!lesson) throw new AppError(404, "LESSON_NOT_FOUND", "找不到這堂課。");
   running.add(lessonId);
   try {
     const todo = lesson.sections.filter(
-      (s) =>
-        !s.stale &&
-        (s.extractionStatus === "pending" ||
-          s.extractionStatus === "failed" ||
-          (s.extractionStatus === "needs_review" && reextract.includes(s.id))),
+      (s) => !s.stale && (s.extractionStatus === "pending" || s.extractionStatus === "failed"),
     );
     for (const section of todo) {
       if (SKIPPED_KINDS.has(section.kind) || !section.sourceMarkdown.trim()) {
-        saveExtraction(db, section.id, section.sourceHash, tidy(section, { prompts: [], vocabulary: [], referenceAnswers: [] }));
+        saveExtraction(db, section.id, section.sourceHash, tidy({ kind: section.kind, source: lesson.source }, { prompts: [], vocabulary: [], referenceAnswers: [] }));
         continue;
       }
       const result = await completeStructured(
         llm,
-        { messages: extractionMessages(lesson.title, section), maxTokens: 4_000, temperature: 0, purpose: "extract" },
+        { messages: extractionMessages(lesson, section), maxTokens: 4_000, temperature: 0, purpose: "extract" },
         extractionSchema,
       );
-      saveExtraction(db, section.id, section.sourceHash, result.ok ? tidy(section, result.value) : null);
+      saveExtraction(db, section.id, section.sourceHash, result.ok ? tidy({ kind: section.kind, source: lesson.source }, result.value) : null);
     }
     const after = getLesson(db, lessonId)!;
     return {
@@ -73,7 +63,7 @@ export async function extractLesson(db: Db, llm: LlmProvider, lessonId: string, 
 }
 
 /** Strips Markdown the model copies from the notes and drops repeated questions. */
-export function tidy(section: Pick<Section, "kind">, content: SectionContent): SectionContent {
+export function tidy(section: { kind: SectionKind; source: LessonSource }, content: SectionContent): SectionContent {
   const clean = (text: string) => text.replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim();
   const seen = new Set<string>();
   const prompts = content.prompts.map(clean).filter((p) => {
@@ -83,7 +73,7 @@ export function tidy(section: Pick<Section, "kind">, content: SectionContent): S
     return true;
   });
   return {
-    prompts: section.kind === "warm-up" ? WARM_UP_PROMPTS : prompts,
+    prompts: section.kind === "warm-up" && (section.source === "notion" || !prompts.length) ? WARM_UP_PROMPTS : prompts,
     vocabulary: content.vocabulary
       .map((v) => ({ term: clean(v.term), ...(v.meaningZh ? { meaningZh: clean(v.meaningZh) } : {}) }))
       .filter((v) => v.term),
@@ -93,7 +83,42 @@ export function tidy(section: Pick<Section, "kind">, content: SectionContent): S
   };
 }
 
-function extractionMessages(lessonTitle: string, section: Section) {
+const JSON_FORMAT = 'Reply with only a JSON object: {"prompts": [...], "vocabulary": [...], "referenceAnswers": [...]}';
+
+function extractionMessages(lesson: Lesson, section: Section) {
+  return lesson.source === "notion" ? notesMessages(lesson.title, section) : handoutMessages(lesson.title, section);
+}
+
+/** A PDF handout holds the exercises but usually no answers, the opposite of the Notion notes. */
+function handoutMessages(lessonTitle: string, section: Section) {
+  return [
+    {
+      role: "system" as const,
+      content: `You prepare a spoken lesson from one section of an English handout (text taken from a PDF, English and
+Traditional Chinese mixed). The student has the handout on screen while a teacher asks the questions aloud. Return:
+
+- "prompts": what the teacher asks, in English, in teaching order: first the exercises and questions printed in
+  the section, in their order, with any key words they depend on asked just before (What does "..." mean?); then at
+  most two questions linking the topic to the student's own life or opinion. Turn a fill-in-the-blank or matching
+  item into a clear spoken question that says where to look, e.g. "Look at blank 1. What word goes there?".
+  Never include the answer in a prompt. For a grammar section, end with asking for the student's own sentence.
+- "vocabulary": 3 to 8 useful words or phrases from the text, as {"term": English, "meaningZh": meaning in Traditional Chinese}.
+- "referenceAnswers": the correct or a model answer for each prompt that has one, as {"prompt": the prompt, "answer": string}.
+  Work the answers out from the text. If an answer cannot be known from the text, such as a word heard in a
+  video, leave that exercise out of "prompts" too.
+
+Ignore page furniture such as logos and links. Do not list the same question twice, even reworded.
+Write plain text without Markdown. Use empty arrays for anything the section does not have.
+${JSON_FORMAT}`,
+    },
+    {
+      role: "user" as const,
+      content: `Lesson: ${lessonTitle}\nSection: ${section.title}\n\n${section.sourceMarkdown.slice(0, MAX_SOURCE_CHARS)}`,
+    },
+  ];
+}
+
+function notesMessages(lessonTitle: string, section: Section) {
   const warmUp =
     section.kind === "warm-up"
       ? 'This is a Warm-up section: the notes are the student\'s own diary. Return "prompts": [] and put each diary sentence or paragraph in "referenceAnswers" (answer only, no prompt).\n'
@@ -113,7 +138,7 @@ nothing marks which text is a question and which is an answer. Extract:
 
 Only use what is in the notes; do not invent content. Do not list the same question twice, even reworded.
 Write plain text without Markdown (no **bold**). Use empty arrays for anything the section does not have.
-Reply with only a JSON object: {"prompts": [...], "vocabulary": [...], "referenceAnswers": [...]}`,
+${JSON_FORMAT}`,
     },
     {
       role: "user" as const,

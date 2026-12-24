@@ -75,6 +75,7 @@ describe("Mistral provider", () => {
 
   it("maps auth and other client errors", async () => {
     expect(await errorCode(setup(status(401)).llm.complete(req))).toBe("LLM_UNAUTHORIZED");
+    expect(await errorCode(setup(status(402)).llm.complete(req))).toBe("LLM_NO_BUDGET");
     expect(await errorCode(setup(status(400)).llm.complete(req))).toBe("LLM_ERROR");
   });
 });
