@@ -6,6 +6,7 @@ import { isFiller } from "../src/live/captions";
 import { createGeminiTeacher, handsOver, joined, type LiveSocket } from "../src/live/gemini";
 import { createHandsFreeTeacher } from "../src/live/handsFree";
 import { downsample, fromBase64, toBase64, toPcm16, toWav } from "../src/live/pcm";
+import { checkCorrections } from "../src/live/speech";
 import type { SpokenExchange, TeacherEvents, TeacherState } from "../src/live/teacher";
 import { createVad } from "../src/live/vad";
 
@@ -300,7 +301,7 @@ describe("Gemini teacher", () => {
       write("When my wife gets drunk, she usually laughs a lot, even when nothing is funny.");
       speak("Ha, a happy drunk! What does she laugh about?");
       done();
-      await settle();
+      await vi.advanceTimersByTimeAsync(1_600);
       expect(saved()).toEqual([["When my wife gets drunk, she usually laughs a lot, even when nothing is funny.", "Ha, a happy drunk! What does she laugh about?"]]);
       expect([...seen.exchanges.values()].at(-1)!.student).toContain("gets drunk");
     });
@@ -325,7 +326,7 @@ describe("Gemini teacher", () => {
       await settle();
       expect(saved()).toEqual([]);
       write("We stayed home.");
-      await settle();
+      await vi.advanceTimersByTimeAsync(1_600);
       expect(saved()).toEqual([["We stayed home.", "Nice! And then?"]]);
       expect([...seen.exchanges.values()].at(-1)).toMatchObject({ student: "We stayed home.", teacher: "Nice! And then?" });
     });
@@ -339,7 +340,7 @@ describe("Gemini teacher", () => {
       done();
       speak("Sure! Which word?");
       done();
-      await settle();
+      await vi.advanceTimersByTimeAsync(1_600);
       expect(saved()).toEqual([
         [null, "Let me tell you a long story about"],
         ["Wait, what does it mean?", "Sure! Which word?"],
@@ -352,9 +353,9 @@ describe("Gemini teacher", () => {
       hear("I was busy.");
       speak("I see. Why?");
       done();
-      await vi.advanceTimersByTimeAsync(3_100);
+      await vi.advanceTimersByTimeAsync(8_100);
       expect(saved()).toEqual([["I was busy.", "I see. Why?"]]);
-      caption.drop();
+      caption.socket.sendRealtimeInput.mockClear();
       audio.end();
       hear("Work.");
       speak("Oh no. What happened?");
@@ -362,6 +363,95 @@ describe("Gemini teacher", () => {
       await settle();
       expect(saved().at(-1)).toEqual(["Work.", "Oh no. What happened?"]);
     });
+
+    const interim = (text: string) => caption.message({ serverContent: { interimInputTranscription: { text } } });
+    const last = (seen: { exchanges: Map<string, SpokenExchange> }) => [...seen.exchanges.values()].at(-1)!;
+
+    it("keeps every piece of an answer, also those that come after her reply", async () => {
+      const { seen } = await begin();
+      talk(800);
+      interim("We went to Cost");
+      expect(last(seen).student).toBe("We went to Cost");
+      write("We went to Costco and");
+      speak("Oh, Costco! What did you get?");
+      done();
+      await vi.advanceTimersByTimeAsync(1_000);
+      write("bought some milk.");
+      await vi.advanceTimersByTimeAsync(1_000);
+      interim("And two");
+      write("And two chickens.");
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(saved()).toEqual([["We went to Costco and bought some milk. And two chickens.", "Oh, Costco! What did you get?"]]);
+    });
+
+    it("never leaves an answered line blank: shows the rough version, then the real words", async () => {
+      const { seen } = await begin();
+      talk(800);
+      write("I am fine.");
+      speak("Good! Any plans?");
+      done();
+      await vi.advanceTimersByTimeAsync(1_600);
+      audio.end();
+      talk(1_400, 0.001);
+      await vi.advanceTimersByTimeAsync(1_000);
+      talk(800);
+      hear("No plans.");
+      speak("That keeps things flexible! How often do you shop?");
+      done();
+      await vi.advanceTimersByTimeAsync(2_600);
+      expect(last(seen)).toMatchObject({ student: "No plans.", rough: true });
+      write("I have no plan for this week.");
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(last(seen).student).toBe("I have no plan for this week.");
+      expect(last(seen).rough).toBeUndefined();
+      expect(saved().at(-1)![0]).toBe("I have no plan for this week.");
+    });
+
+    it("gives new speech its own exchange while the last one still waits", async () => {
+      await begin();
+      talk(800);
+      speak("Hm?");
+      done();
+      audio.end();
+      talk(1_400, 0.001);
+      talk(800);
+      await vi.advanceTimersByTimeAsync(1_000);
+      write("Second answer.");
+      speak("I see. And you?");
+      done();
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(saved()).toEqual([[null, "Hm?"], ["Second answer.", "I see. And you?"]]);
+    });
+
+    it("keeps speech while the captions reconnect", async () => {
+      await begin();
+      caption.drop();
+      talk(800);
+      await vi.advanceTimersByTimeAsync(600);
+      const next = links.at(-1)!;
+      expect(next.socket.sendRealtimeInput).toHaveBeenCalledWith({ audio: expect.anything() });
+    });
+  });
+
+  it("shows no tool call she wrote into her speech, but follows it", async () => {
+    const { teacher, seen } = build();
+    await teacher.start();
+    speak("How was your week?<con");
+    expect([...seen.exchanges.values()].at(-1)!.teacher).toBe("How was your week?");
+    speak("text>### Action: mark_progress({question: 1, section: 1})</context>");
+    done();
+    await settle();
+    expect([...seen.exchanges.values()].at(-1)!.teacher).toBe("How was your week?");
+    expect(api.saveLiveTurn.mock.calls[0]![1].teacher).toBe("How was your week?");
+    expect(api.moveClass).toHaveBeenCalledWith("s1", { action: "mark", section: 1, question: 1 });
+  });
+
+  it("corrects only what the student really said", () => {
+    const said = "Yes, I always make a shopping list before I go to supermarket.";
+    const better = "I always make a shopping list before I go to the supermarket.";
+    expect(checkCorrections([{ original: "Always do. Make a shopping list before I go to supermarket.", better, reasonZh: "加上主詞" }], said)).toEqual([{ original: said, better }]);
+    expect(checkCorrections([{ original: "I go to supermarket", better: "I go to the supermarket", reasonZh: "冠詞" }], said)).toHaveLength(1);
+    expect(checkCorrections([{ original: "I make shopping list", better: "I always make a shopping list" }], said)).toEqual([]);
   });
 
   it("tells thinking sounds from words", () => {

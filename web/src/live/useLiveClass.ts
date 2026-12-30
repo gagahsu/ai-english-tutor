@@ -209,7 +209,7 @@ export function useLiveClass(lesson: Lesson, initial: Session, initialMode: Live
         setNotice(messageOf(err, "沒有改成功，請再試一次。"));
         return false;
       }
-      setExchanges((all) => all.map((e) => (e.id === id ? { ...e, student: text } : e)));
+      setExchanges((all) => all.map((e) => (e.id === id ? { ...e, student: text, rough: false } : e)));
       return true;
     },
     goOn: () => teacher.current?.goOn(),

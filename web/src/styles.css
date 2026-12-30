@@ -929,3 +929,8 @@ button.small {
   margin-bottom: 0.4rem;
   background: var(--panel);
 }
+
+.msg.student .fix {
+  font-size: 0.8rem;
+  opacity: 0.6;
+}

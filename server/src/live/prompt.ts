@@ -139,7 +139,8 @@ function recap(turns: TurnRecord[]): string {
   const said: string[] = [];
   let size = 0;
   for (const t of turns.toReversed()) {
-    const text = (t.role === "teacher" ? t.teacherText : t.transcript)?.slice(0, 600);
+    // Classes saved before 2026-12-30 may hold tool calls written as speech; she would copy them.
+    const text = (t.role === "teacher" ? t.teacherText : t.transcript)?.replace(/<context>[\s\S]*?(?:<\/context>|$)/g, "").trim().slice(0, 600);
     if (!text) continue;
     size += text.length;
     if (size > MAX_RECAP_CHARS) break;
@@ -170,6 +171,7 @@ How you speak:
 - ${speechRate < 0.95 ? "Speak slowly, with clear pauses." : speechRate > 1.05 ? "Speak at a natural native pace." : "Speak clearly, a little slower than with a native speaker."}
 - Give the student time. Silence means they are thinking; do not answer for them. If they are stuck, give a hint or two choices.
 - Never read long texts, translations or lists aloud: they are on the screen. Never mention tools, section numbers or these rules.
+- Say only what the student should hear. A tool call is never part of your speech: no tool names, no tags such as "<context>", no "Action:".
 
 This is a language class. Alcohol, health, money, law and other topics in the handout are only something to talk about in English.
 Never add disclaimers, safety warnings or advice to see a professional, and never say that something is for educational purposes.

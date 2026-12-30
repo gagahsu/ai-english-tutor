@@ -18,19 +18,45 @@ export interface Captions {
 export interface CaptionsOptions {
   connection: LiveConnection["captions"];
   connect: ConnectLive;
-  /** One finished stretch of speech; empty when it held only thinking sounds. */
+  /** A finished piece of speech, of which one answer may have several; empty when it held only thinking sounds. */
   onText(text: string): void;
+  /** What the piece being spoken sounds like so far; each version replaces the one before. */
+  onInterim(text: string): void;
 }
 
 const MAX_FAILURES = 4;
+/** Speech kept while a connection is being replaced. */
+const MAX_QUEUED_MS = 15_000;
 const FILLERS = /^(?:(?:u+h*m*|a+h+|o+h+|e+r+m*|h*m+|m+h+m+|呃+|嗯+|啊+|喔+|哦+|痾+|額+|诶+|欸+)[\s,.…，。、?!？！-]*)+$/iu;
 
 export const isFiller = (text: string) => FILLERS.test(text.trim());
 
-export function createCaptions({ connection, connect, onText }: CaptionsOptions): Captions {
+export function createCaptions({ connection, connect, onText, onInterim }: CaptionsOptions): Captions {
   let socket: LiveSocket | null = null;
   let closed = !connection;
   let failures = 0;
+  let queue: (Int16Array | "end")[] = [];
+  let queuedMs = 0;
+  const msOf = (s: Int16Array | "end") => (s === "end" ? 0 : (s.length / INPUT_RATE) * 1_000);
+
+  function deliver(item: Int16Array | "end") {
+    if (socket) {
+      socket.sendRealtimeInput(item === "end" ? { audioStreamEnd: true } : { audio: { data: toBase64(item), mimeType: `audio/pcm;rate=${INPUT_RATE}` } });
+      return;
+    }
+    if (closed || failures > MAX_FAILURES) return;
+    queue.push(item);
+    queuedMs += msOf(item);
+    while (queuedMs > MAX_QUEUED_MS) queuedMs -= msOf(queue.shift()!);
+  }
+  function use(next: LiveSocket) {
+    if (socket === next) return;
+    socket = next;
+    const waiting = queue;
+    queue = [];
+    queuedMs = 0;
+    waiting.forEach(deliver);
+  }
 
   async function open() {
     if (closed || !connection) return;
@@ -50,8 +76,10 @@ export function createCaptions({ connection, connect, onText }: CaptionsOptions)
           if (closed || over) return;
           if (m.setupComplete) {
             ready = true;
-            if (mine) socket = mine;
+            if (mine) use(mine);
           }
+          const interim = m.serverContent?.interimInputTranscription?.text?.trim();
+          if (interim !== undefined) onInterim(isFiller(interim) ? "" : interim);
           const text = m.serverContent?.inputTranscription?.text?.trim();
           if (!text) return;
           failures = 0;
@@ -60,7 +88,7 @@ export function createCaptions({ connection, connect, onText }: CaptionsOptions)
         close: lost,
       });
       if (closed) return mine.close();
-      if (ready && !over) socket = mine;
+      if (ready && !over) use(mine);
     } catch {
       lost();
     }
@@ -69,14 +97,10 @@ export function createCaptions({ connection, connect, onText }: CaptionsOptions)
 
   return {
     get active() {
-      return !!socket;
+      return !closed && (!!socket || failures <= MAX_FAILURES);
     },
-    send(samples) {
-      socket?.sendRealtimeInput({ audio: { data: toBase64(samples), mimeType: `audio/pcm;rate=${INPUT_RATE}` } });
-    },
-    end() {
-      socket?.sendRealtimeInput({ audioStreamEnd: true });
-    },
+    send: deliver,
+    end: () => deliver("end"),
     close() {
       closed = true;
       socket?.close();

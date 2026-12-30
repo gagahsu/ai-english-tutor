@@ -6,6 +6,8 @@ export type Panel = "handout" | "translation" | "phrases" | "matching";
 export interface SpokenExchange {
   id: string;
   student: string | null;
+  /** The student's words come from the teacher's connection, which may reword them. */
+  rough?: boolean;
   teacher: string | null;
   corrections: LiveCorrection[];
   phrase: LivePhrase | null;

@@ -3,6 +3,7 @@ import { ApiError, type api as realApi, type ClassPosition, type LiveConnection 
 import type { AudioIO } from "./audio";
 import { createCaptions, type Captions } from "./captions";
 import { fromBase64, INPUT_RATE, toBase64 } from "./pcm";
+import { checkCorrections, cleanSpeech, writtenCalls } from "./speech";
 import { createVad } from "./vad";
 import { emptyExchange, type LiveTeacher, type Panel, type SpokenExchange, type TeacherEvents, type TeacherState } from "./teacher";
 
@@ -60,13 +61,59 @@ const SILENT_MS = 4_000;
 const MAX_PUSHES = 2;
 const GO_ON =
   "(Class note, not from the student: the student is waiting for you. Do not mention this note and do not repeat yourself. Go on with the next step now, and finish with one question or one thing to do. If the class is over, call end_lesson.)";
+/** No caption yet: show the teacher connection's version meanwhile. */
+const ROUGH_MS = 2_500;
 /** Captions may come after a short reply is complete; wait this long before saving without them. */
-const LATE_CAPTION_MS = 3_000;
+const LATE_CAPTION_MS = 8_000;
+/** An answer may be written down in several pieces; this long after one, it is complete. */
+const LAST_PIECE_MS = 1_500;
+/** Speech this fresh cannot have been written down yet, so a caption belongs to the answer before it. */
+const TOO_FRESH_MS = 700;
 /** Kept from before speech was detected, so the first syllable is not lost. */
 const LEAD_IN_MS = 400;
 const PANELS = new Set(["handout", "translation", "phrases", "matching"]);
 
 type After = "finish" | "renew";
+
+/** One exchange with everything heard about it, from which the screen and the records are made. */
+interface Entry {
+  id: string;
+  sectionId: string;
+  /** Finished pieces of the student's words: captions, or typed. */
+  words: string;
+  /** The piece still being written down. */
+  interim: string;
+  /** The captions answered, if only to say that these were thinking sounds. */
+  answered: boolean;
+  /** The teacher connection's version of the student's words, before and after she started to reply. */
+  guess: string;
+  laterGuess: string;
+  useGuess: boolean;
+  /** The microphone heard the student, before and after she started to reply. */
+  heard: boolean;
+  heardLater: boolean;
+  teacher: string;
+  corrections: SpokenExchange["corrections"];
+  phrase: SpokenExchange["phrase"];
+}
+const newEntry = (sectionId: string): Entry => {
+  const { id, corrections, phrase } = emptyExchange();
+  return { id, sectionId, words: "", interim: "", answered: false, guess: "", laterGuess: "", useGuess: false, heard: false, heardLater: false, teacher: "", corrections, phrase };
+};
+const add = (before: string, next: string) => (before && next ? `${before} ${next}` : before || next);
+
+function view(e: Entry): SpokenExchange {
+  const faithful = add(e.words, e.interim);
+  const rough = !faithful && e.useGuess && !e.answered ? (e.guess + e.laterGuess).trim() : "";
+  return {
+    id: e.id,
+    student: faithful || rough || null,
+    ...(rough ? { rough: true } : {}),
+    teacher: cleanSpeech(e.teacher).trim() || null,
+    corrections: faithful ? checkCorrections(e.corrections, faithful) : [...e.corrections],
+    phrase: e.phrase,
+  };
+}
 
 export function createGeminiTeacher({ api, sessionId, audio, connect, events }: GeminiTeacherOptions): LiveTeacher {
   let socket: LiveSocket | null = null;
@@ -80,23 +127,20 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   let reconnects = 0;
   let position: ClassPosition | null = null;
 
-  let current = emptyExchange();
-  let currentSection = "";
+  let current = newEntry("");
   let turnDone = true;
   let after: After | null = null;
   let usedTool = false;
+  let calledTools = new Set<string>();
   let pushes = 0;
   let push: ReturnType<typeof setTimeout> | undefined;
   // Sensitive: missing a quiet student costs their words, while an extra sound costs nothing.
   const voice = createVad({ startMs: 120, minLevel: 0.006 });
   let captions: Captions | null = null;
-  let captionsWork = false;
-  /** The student was heard speaking since the current exchange began. */
-  let spoke = false;
-  /** The teacher connection's own version of what the student said; see captions.ts for why it is second choice. */
-  let guess = "";
-  /** A finished exchange still waiting for the caption of what the student said in it. */
-  let late: ((caption: string | null) => void) | null = null;
+  /** When the student last started to speak. */
+  let spokeAt = 0;
+  /** A finished exchange that may still get captions, and what to do when one comes or time is up. */
+  let waiting: { entry: Entry; touched(): void; settle(): void } | null = null;
   let talking = false;
   let leadIn: Int16Array[] = [];
   let lastWords: ReturnType<typeof setTimeout> | undefined;
@@ -106,15 +150,30 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   const setState = (next: TeacherState) => {
     if (state !== next) events.onState((state = next));
   };
-  const show = () => events.onExchange({ ...current, corrections: [...current.corrections] });
+  const show = (entry = current) => events.onExchange(view(entry));
 
-  /** One stretch of the student's speech, written down; empty if it was only thinking sounds. */
+  /** Captions carry no reference to what they caption; the answer before the newest speech may still be due. */
+  function captioned(): Entry {
+    const fresh = !(current.heard || current.heardLater) || Date.now() - spokeAt < TOO_FRESH_MS;
+    return waiting && fresh ? waiting.entry : current;
+  }
+
+  /** A piece of the student's speech, written down; empty if it was only thinking sounds. */
   function caption(text: string) {
-    captionsWork = true;
-    if (late) return late(text);
-    if (!text) return;
-    current.student = current.student ? `${current.student} ${text}` : text;
-    show();
+    const entry = captioned();
+    entry.answered = true;
+    entry.interim = "";
+    entry.words = add(entry.words, text);
+    if (view(entry).student || text) show(entry);
+    if (waiting?.entry === entry) waiting.touched();
+  }
+
+  function captionSoFar(text: string) {
+    const entry = captioned();
+    if (entry.interim === text) return;
+    entry.interim = text;
+    show(entry);
+    if (waiting?.entry === entry) waiting.touched();
   }
 
   /**
@@ -122,44 +181,54 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
    * `interrupted`: what the student is saying now belongs to the next exchange.
    */
   function commit(interrupted = false) {
-    const done: SpokenExchange = current;
-    const [sectionId, heard, own] = [currentSection, spoke, guess];
-    late?.(null);
-    current = emptyExchange();
-    currentSection = position?.sectionId ?? sectionId;
-    spoke = interrupted && heard;
-    guess = "";
-    const useGuess = () => {
-      // Once captions work, no caption means there was nothing to write down.
-      if (!done.student && own.trim() && !(captions?.active && captionsWork && heard)) {
-        done.student = own.trim();
-        events.onExchange({ ...done });
+    const done = current;
+    waiting?.settle();
+    current = newEntry(position?.sectionId ?? done.sectionId);
+    if (interrupted) {
+      current.heard = done.heardLater;
+      current.guess = done.laterGuess;
+      done.heardLater = false;
+      done.laterGuess = "";
+      // Said after she had started to reply, so it is the interruption itself.
+      if (current.heard) {
+        current.interim = done.interim;
+        done.interim = "";
       }
-    };
-    let settled: Promise<void> | null = null;
-    if (!done.student && done.teacher && heard && !interrupted && captions?.active) {
-      settled = new Promise((resolve) => {
-        const settle = (text: string | null) => {
-          clearTimeout(timer);
-          late = null;
-          if (text) {
-            done.student = text;
-            events.onExchange({ ...done });
-          } else if (text === null) useGuess();
-          resolve();
-        };
-        const timer = setTimeout(() => settle(null), LATE_CAPTION_MS);
-        late = settle;
-      });
-    } else if (!interrupted) useGuess();
-    saving = saving.then(() => settled).then(() => save(done, sectionId));
+    }
+    if (!captions?.active || !(done.heard || done.heardLater)) {
+      done.useGuess = true;
+      if (view(done).rough) show(done);
+      saving = saving.then(() => save(done));
+      return;
+    }
+    const settled = new Promise<void>((resolve) => {
+      const reveal = () => {
+        done.useGuess = true;
+        if (view(done).rough) show(done);
+      };
+      const settle = () => {
+        clearTimeout(timer);
+        clearTimeout(rough);
+        if (waiting?.entry === done) waiting = null;
+        reveal();
+        resolve();
+      };
+      const rough = setTimeout(reveal, ROUGH_MS);
+      let timer = setTimeout(settle, done.answered ? LAST_PIECE_MS : LATE_CAPTION_MS);
+      const touched = () => {
+        clearTimeout(timer);
+        // A piece that is still open gets longer to be finished.
+        timer = setTimeout(settle, done.interim ? 2 * LAST_PIECE_MS : LAST_PIECE_MS);
+      };
+      waiting = { entry: done, touched, settle };
+    });
+    saving = saving.then(() => settled).then(() => save(done));
   }
 
-  async function save(done: SpokenExchange, sectionId: string) {
-    const student = done.student?.trim() || null;
-    const teacher = done.teacher?.trim() || null;
+  async function save(entry: Entry) {
+    const { id, student, teacher, corrections, phrase } = view(entry);
     if (!student && !teacher) return;
-    const turn = { requestId: done.id, sectionId, student, teacher, corrections: done.corrections, phrase: done.phrase };
+    const turn = { requestId: id, sectionId: entry.sectionId, student, teacher, corrections, phrase };
     try {
       const { position: found } = await api.saveLiveTurn(sessionId, turn).catch(() => api.saveLiveTurn(sessionId, turn));
       if (found && !stopped) moveTo(found);
@@ -181,13 +250,14 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     clearTimeout(push);
     if (!resume || !connection) {
       // The new teacher is told what was said, so save it first.
+      waiting?.settle();
       await saving;
       resumeHandle = null;
       connection = await api.connectLive(sessionId);
       if (mine !== epoch) return;
       moveTo(connection.position);
       captions?.close();
-      captions = createCaptions({ connection: connection.captions, connect, onText: caption });
+      captions = createCaptions({ connection: connection.captions, connect, onText: caption, onInterim: captionSoFar });
     }
     let ready!: () => void;
     let refuse!: (err: Error) => void;
@@ -272,10 +342,11 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       }
       if (c.inputTranscription?.text) {
         studentTurn();
-        guess += c.inputTranscription.text;
+        if (current.teacher) current.laterGuess += c.inputTranscription.text;
+        else current.guess += c.inputTranscription.text;
         if (!audio.playing) setState("hearing");
         if (!captions?.active) {
-          current.student = guess;
+          current.useGuess = true;
           show();
         }
       }
@@ -293,15 +364,26 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       if (c.turnComplete) {
         reconnects = 0;
         turnDone = true;
-        waitForStudentOrGoOn(current.teacher ?? "", !!current.student || !!guess);
-        if (current.teacher) commit();
+        endTurn();
         if (!audio.playing) quiet();
       }
     }
     if (m.toolCall?.functionCalls?.length) {
       usedTool = true;
+      for (const call of m.toolCall.functionCalls) calledTools.add(call.name ?? "");
       void answerTools(m.toolCall.functionCalls);
     }
+  }
+
+  function endTurn() {
+    // The model sometimes writes a call into its speech instead of making it; the class must still move.
+    for (const call of writtenCalls(current.teacher)) {
+      usedTool = true;
+      if (!calledTools.has(call.name)) void runTool(call.name, call.args).catch(() => {});
+    }
+    calledTools = new Set();
+    waitForStudentOrGoOn(cleanSpeech(current.teacher), !!(current.words || current.interim || current.guess || current.laterGuess));
+    if (current.teacher) commit();
   }
 
   function studentTurn() {
@@ -349,8 +431,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       push = setTimeout(() => {
         if (stopped || mine !== epoch || turnDone || audio.playing) return;
         turnDone = true;
-        waitForStudentOrGoOn(current.teacher ?? "", !!current.student || !!guess);
-        if (current.teacher) commit();
+        endTurn();
         quiet();
       }, SILENT_MS);
       return;
@@ -398,7 +479,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   function close() {
     stopped = true;
     captions?.close();
-    late?.(null);
+    waiting?.settle();
     epoch++;
     clearTimeout(lastWords);
     clearTimeout(push);
@@ -409,7 +490,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
 
   function moveTo(next: ClassPosition) {
     position = next;
-    if (!current.student && !current.teacher) currentSection = next.sectionId ?? currentSection;
+    if (!current.words && !current.interim && !current.guess && !current.teacher) current.sectionId = next.sectionId ?? current.sectionId;
     events.onPosition(next);
   }
 
@@ -477,7 +558,9 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     const change = voice.push(open ? level : 0, ms, audio.playing);
     if (change === "start") {
       studentTurn();
-      spoke = true;
+      spokeAt = Date.now();
+      if (current.teacher) current.heardLater = true;
+      else current.heard = true;
       talking = true;
       leadIn.forEach((s) => captions?.send(s));
       leadIn = [];
@@ -521,7 +604,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       if (current.teacher) commit();
       audio.flush();
       studentTurn();
-      current.student = current.student ? `${current.student} ${text}` : text;
+      current.words = add(current.words, text);
       show();
       setState("thinking");
       send(text);

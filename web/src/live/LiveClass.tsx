@@ -304,15 +304,16 @@ function Talk({ c, handsFreeReady }: { c: LiveClassState; handsFreeReady: boolea
   );
 }
 
-/** What the student said, as written down; a click lets them put it right. */
-function Spoken({ text, onSave }: { text: string; onSave: (text: string) => Promise<boolean> }) {
+/** What the student said, as written down. Correcting it is optional: speech recognition mishears. */
+function Spoken({ text, rough, onSave }: { text: string; rough: boolean; onSave: (text: string) => Promise<boolean> }) {
   const [draft, setDraft] = useState<string | null>(null);
   if (draft === null) {
     return (
       <li className="msg student">
         <p>{text}</p>
-        <button type="button" className="link" onClick={() => setDraft(text)}>
-          改字
+        {rough && <span className="hint">逐字字幕沒收到，這是大意。</span>}{" "}
+        <button type="button" className="link fix" onClick={() => setDraft(text)}>
+          字幕聽錯了？
         </button>
       </li>
     );
@@ -343,7 +344,7 @@ function Spoken({ text, onSave }: { text: string; onSave: (text: string) => Prom
 function Exchange({ e, onEdit }: { e: SpokenExchange; onEdit: (id: string, text: string) => Promise<boolean> }) {
   return (
     <>
-      {e.student && <Spoken text={e.student} onSave={(text) => onEdit(e.id, text)} />}
+      {e.student && <Spoken text={e.student} rough={!!e.rough} onSave={(text) => onEdit(e.id, text)} />}
       {(e.corrections.length > 0 || e.phrase) && (
         <li className="card">
           {e.corrections.map((x, i) => (
