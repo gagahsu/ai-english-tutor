@@ -73,7 +73,7 @@ export async function connectLive(db: Db, live: LiveProvider, sessionId: string)
     // Without captions the class still works, with the teacher's own, less faithful transcript.
     live.createCaptionToken().catch(() => null),
   ]);
-  return { ...token, captions, position: await classPosition(db, sessionId), script: scriptLines(lesson) };
+  return { ...token, captions, position: await classPosition(db, sessionId), script: scriptLines(lesson), sections: teachableSections(lesson).map((s) => s.id) };
 }
 
 /** Saves what was said. Speech is never "verified": the student can drop misheard corrections after class. */

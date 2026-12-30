@@ -63,6 +63,15 @@ const GO_ON =
   "(Class note, not from the student: the student is waiting for you. Do not mention this note and do not repeat yourself. Go on with the next step now, and finish with one question or one thing to do. If the class is over, call end_lesson.)";
 /** No caption yet: show the teacher connection's version meanwhile. */
 const ROUGH_MS = 2_500;
+const NOT_OVER =
+  "(Class note, not from the student: the class is not over, there are still sections to do and the student has not asked to stop. Do not mention this note. Take back the goodbye lightly, and go on with the next question or section. Only if everything really is done, say goodbye and call end_lesson again.)";
+const CHECK_SPEECH =
+  "(On screen, not spoken: the student pressed \"check my pronunciation\". Think back to how their last answers sounded. Name the one or two sounds, stresses or endings that were most off, call show_pronunciation for each, and let them try. If you did not hear a problem, say so honestly and give them one sentence from the handout to read aloud, then judge that.)";
+/** Leaving an open question before this many answers is rushing. */
+const ENOUGH_ANSWERS = 3;
+/** This many answers without any help on pronunciation is probably politeness. */
+const POLITE_ANSWERS = 4;
+const WANTS_TO_STOP = /\b(?:bye|goodbye|stop|finish|end|enough|that'?s all|see you|(?:have|need|got) to go|gotta go|tired)\b|下課|結束|再見|拜拜|不上了|先這樣|好累|累了/i;
 /** Captions may come after a short reply is complete; wait this long before saving without them. */
 const LATE_CAPTION_MS = 8_000;
 /** An answer may be written down in several pieces; this long after one, it is complete. */
@@ -133,6 +142,13 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   let usedTool = false;
   let calledTools = new Set<string>();
   let pushes = 0;
+  /** Answers since the last question was opened, and since she last helped with pronunciation. */
+  let answersHere = 0;
+  let answersUnchecked = 0;
+  let recentWords = "";
+  /** She tried to end a class that is not over; allowed the second time. */
+  let endRefused = false;
+  let pushText = GO_ON;
   let push: ReturnType<typeof setTimeout> | undefined;
   // Sensitive: missing a quiet student costs their words, while an extra sound costs nothing.
   const voice = createVad({ startMs: 120, minLevel: 0.006 });
@@ -183,6 +199,11 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   function commit(interrupted = false) {
     const done = current;
     waiting?.settle();
+    if (done.words || done.interim || done.guess) {
+      answersHere++;
+      answersUnchecked++;
+      recentWords = lastWordsOf(done);
+    }
     current = newEntry(position?.sectionId ?? done.sectionId);
     if (interrupted) {
       current.heard = done.heardLater;
@@ -235,6 +256,23 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     } catch {
       events.onNotice("剛才那段對話沒有存進紀錄；課可以繼續上。");
     }
+  }
+
+  const lastWordsOf = (e: Entry) => [e.words, e.interim, e.guess, e.laterGuess].join(" ");
+
+  /** Tool results are read silently, so they can carry advice without making her speak. */
+  function advice(before: ClassPosition | null, after: ClassPosition): string {
+    const left = before && (before.sectionId !== after.sectionId || before.questionIndex !== after.questionIndex);
+    // The answer she is reacting to may not have been closed yet.
+    const extra = current.words || current.interim || current.guess ? 1 : 0;
+    const answers = answersHere + extra;
+    const notes: string[] = [];
+    if (left) {
+      if (answers < ENOUGH_ANSWERS) notes.push(`You left the last question after ${answers} answer${answers === 1 ? "" : "s"}. If this one is an open question, stay with it: at least two follow-ups about what the student says. There is no hurry.`);
+      answersHere = -extra;
+    }
+    if (answersUnchecked + extra >= POLITE_ANSWERS) notes.push("You have not helped with pronunciation for a while. Listen closely to the sounds, endings and stress of the next answers, and correct what is really off.");
+    return notes.length ? `ok. Private note, do not say it: ${notes.join(" ")}` : "ok";
   }
 
   const send = (text: string) => socket?.sendClientContent({ turns: [{ role: "user", parts: [{ text }] }], turnComplete: true });
@@ -389,6 +427,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   function studentTurn() {
     pushes = 0;
     pending = null;
+    pushText = GO_ON;
     clearTimeout(push);
   }
 
@@ -405,7 +444,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     pending = null;
     // Nothing said, nothing done: background noise she rightly ignored.
     if (!said.trim() && !tool && !answered) return;
-    if (handsOver(said, connection?.script)) return;
+    if (pushText === GO_ON && handsOver(said, connection?.script)) return;
     pending = tool ? STALLED_MS : HANGING_MS;
   }
 
@@ -418,7 +457,8 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       if (stopped || mine !== epoch || audio.playing || after === "finish") return;
       pushes++;
       setState("thinking");
-      send(GO_ON);
+      send(pushText);
+      pushText = GO_ON;
     }, delay);
   }
 
@@ -506,6 +546,12 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     if (mine === epoch) socket?.sendToolResponse({ functionResponses });
   }
 
+  function tooEarly(): boolean {
+    const last = connection?.sections?.at(-1);
+    if (endRefused || !last || !position?.sectionId || position.sectionId === last) return false;
+    return !WANTS_TO_STOP.test(`${recentWords} ${lastWordsOf(current)}`);
+  }
+
   async function runTool(name: string, args: Record<string, unknown>): Promise<string> {
     const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim().slice(0, 500) : "");
     switch (name) {
@@ -519,6 +565,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       case "show_pronunciation": {
         const [word, kk, tip] = [text("word"), text("kk").replace(/^[/[\s]+|[/\]\s]+$/g, ""), text("tip_zh")];
         if (!word || !kk) return "Nothing shown: word and kk are both needed.";
+        answersUnchecked = 0;
         if (current.corrections.length < 5) current.corrections.push({ kind: "pronunciation", original: word, better: kk, ...(tip ? { reasonZh: tip } : {}) });
         show();
         return "shown";
@@ -537,10 +584,19 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       case "mark_progress": {
         const [section, question] = [Number(args.section), Number(args.question ?? 0)];
         if (!Number.isInteger(section) || !Number.isInteger(question)) return "Unknown place.";
-        moveTo((await api.moveClass(sessionId, { action: "mark", section, question })).position);
-        return "ok";
+        const before = position;
+        const { position: next } = await api.moveClass(sessionId, { action: "mark", section, question });
+        moveTo(next);
+        return advice(before, next);
       }
       case "end_lesson":
+        if (tooEarly()) {
+          endRefused = true;
+          pushText = NOT_OVER;
+          pending = STALLED_MS;
+          if (turnDone && !audio.playing) goOnSoon();
+          return "Not ended: there are sections left.";
+        }
         plan("finish");
         await api.moveClass(sessionId, { action: "end" });
         return "ok";
@@ -622,6 +678,14 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       studentTurn();
       setState("thinking");
       send(GO_ON);
+    },
+    checkSpeech() {
+      if (!socket) return;
+      if (current.teacher) commit();
+      audio.flush();
+      studentTurn();
+      setState("thinking");
+      send(CHECK_SPEECH);
     },
     async goTo(sectionId) {
       audio.flush();

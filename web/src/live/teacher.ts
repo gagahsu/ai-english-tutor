@@ -44,6 +44,8 @@ export interface LiveTeacher {
   note(text: string): void;
   /** The student asks a teacher who went quiet to go on. */
   goOn(): void;
+  /** The student asks for their pronunciation to be checked; only a teacher who hears the sound can. */
+  checkSpeech?(): void;
   goTo(sectionId: string): Promise<void>;
 }
 

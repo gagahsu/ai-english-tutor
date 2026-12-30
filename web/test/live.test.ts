@@ -163,7 +163,7 @@ describe("Gemini teacher", () => {
     await settle();
     expect(api.moveClass).toHaveBeenCalledWith("s1", { action: "mark", section: 1, question: 2 });
     expect(seen.position?.question).toBe("Any plans?");
-    expect(link().socket.sendToolResponse.mock.calls[0]![0].functionResponses[0]).toMatchObject({ scheduling: "SILENT", response: { output: "ok" } });
+    expect(link().socket.sendToolResponse.mock.calls[0]![0].functionResponses[0]).toMatchObject({ scheduling: "SILENT", response: { output: expect.stringMatching(/^ok/) } });
     api.moveClass.mockResolvedValueOnce({ position: at({ sectionId: "st", sectionTitle: "Short Talk" }) });
     tool("mark_progress", { section: 2, question: 0 });
     done();
@@ -470,6 +470,79 @@ describe("Gemini teacher", () => {
     expect(joined("It costs 3.", "5 dollars")).toBe("It costs 3.5 dollars");
     expect(joined(null, "Hi")).toBe("Hi");
     expect(joined("wa", "ter")).toBe("water");
+  });
+
+  describe("a teacher in a hurry", () => {
+    const results = () => link().socket.sendToolResponse.mock.calls.map((c) => c[0].functionResponses[0].response.output as string);
+    const lastSent = () => link().socket.sendClientContent.mock.calls.at(-1)![0].turns[0].parts[0].text as string;
+    const answer = async (words: string, reply: string) => {
+      hear(words);
+      speak(reply);
+      done();
+      audio.end();
+      await settle();
+    };
+
+    it("is told silently when she leaves a question too soon or never helps with pronunciation", async () => {
+      const { teacher } = build();
+      await teacher.start();
+      api.moveClass.mockResolvedValueOnce({ position: at({ questionIndex: 1 }) }).mockResolvedValueOnce({ position: at({ questionIndex: 2 }) });
+      hear("Good.");
+      speak("Nice! Any plans?");
+      tool("mark_progress", { section: 1, question: 2 });
+      await settle();
+      expect(results()[0]).toContain("after 1 answer.");
+      done();
+      audio.end();
+      for (const n of [1, 2, 3]) await answer(`Answer ${n}.`, "Really? Why?");
+      hear("Four.");
+      speak("How often do you shop?");
+      tool("mark_progress", { section: 1, question: 3 });
+      await settle();
+      expect(results()[1]).not.toContain("You left");
+      expect(results()[1]).toContain("pronunciation");
+      expect(link().socket.sendToolResponse.mock.calls[1]![0].functionResponses[0].scheduling).toBe("SILENT");
+    });
+
+    it("cannot end the class with sections left, unless the student wants to or she insists", async () => {
+      api.connectLive.mockResolvedValue({ token: "t", model: "m", expiresAt: "", position: at(), sections: ["wu", "talk"] });
+      const { teacher, seen } = build();
+      await teacher.start();
+      hear("I like it.");
+      speak("Great work today. Goodbye!");
+      tool("end_lesson");
+      await settle();
+      done();
+      audio.end();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(seen.finished).toBe(0);
+      expect(lastSent()).toContain("the class is not over");
+      speak("Goodbye!");
+      tool("end_lesson");
+      await settle();
+      done();
+      audio.end();
+      await settle();
+      expect(seen.finished).toBe(1);
+
+      const second = build();
+      await second.teacher.start();
+      hear("Sorry, I have to go now.");
+      speak("Sure, goodbye!");
+      tool("end_lesson");
+      await settle();
+      done();
+      audio.end();
+      await settle();
+      expect(second.seen.finished).toBe(1);
+    });
+
+    it("checks pronunciation when the student asks on screen", async () => {
+      const { teacher } = build();
+      await teacher.start();
+      teacher.checkSpeech!();
+      expect(lastSent()).toContain("check my pronunciation");
+    });
   });
 
   it("ends the class after the goodbye", async () => {

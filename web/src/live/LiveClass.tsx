@@ -401,6 +401,11 @@ function MicBar({ c }: { c: LiveClassState }) {
         <button type="button" onClick={c.goOn} disabled={c.state !== "listening"}>
           請老師繼續
         </button>
+        {c.mode === "live" && (
+          <button type="button" onClick={c.checkSpeech} disabled={!usable}>
+            檢查我的發音
+          </button>
+        )}
         <label className="check">
           <input type="checkbox" checked={c.interruptible} onChange={c.toggleInterruptible} />
           老師說話時可以插話（請戴耳機）
