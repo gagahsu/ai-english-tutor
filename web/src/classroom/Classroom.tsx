@@ -556,7 +556,7 @@ function NotesPanel({ c }: { c: ClassroomState }) {
         </>
       )}
       <p className="privacy">
-        隱私：不會錄下或保存你的聲音。語音辨識由瀏覽器處理（Chrome/Edge 可能傳到 Google 或 Microsoft 雲端）；你的文字回答與這堂課的教材會傳給 Groq 產生老師回覆（若你設定了 Gemini 備援，Groq 額度用完時會改傳給 Google）。選「即時對話」時，聲音、這堂課的教材和老師記得的事會傳給 Google Gemini。
+        隱私：不會錄下或保存你的聲音。語音辨識由瀏覽器處理（Chrome/Edge 可能傳到 Google 或 Microsoft 雲端）；你的文字回答與這堂課的教材會傳給 Google Gemini 產生老師回覆，Gemini 無法使用時改傳給 Groq（只設定其中一個時就只用那一個）。選「即時對話」時，聲音、這堂課的教材和老師記得的事會傳給 Google Gemini。
       </p>
     </aside>
   );

@@ -11,7 +11,8 @@ export interface Config {
   groqModels: string[];
   /** Reads text inside handout pictures. */
   groqVisionModel: string;
-  /** Optional last resort when the Groq quota runs out. */
+  /** Which vendor answers first; the other one is the backup. */
+  llmFirst: "gemini" | "groq";
   geminiApiKey: string | undefined;
   geminiModel: string;
   /** Realtime voice; uses geminiApiKey. */
@@ -40,6 +41,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       .map((m) => m.trim())
       .filter(Boolean),
     groqVisionModel: env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b",
+    llmFirst: env.LLM_FIRST?.trim().toLowerCase() === "groq" ? "groq" : "gemini",
     geminiApiKey: env.GEMINI_API_KEY || undefined,
     geminiModel: env.GEMINI_MODEL || "gemini-3.5-flash-lite",
     // Unlike the newer gemini-live-1, this one has no daily request limit on the free tier (2026-12).

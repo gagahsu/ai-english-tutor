@@ -51,7 +51,7 @@ npm start      # 打開 http://127.0.0.1:3001
 | 前端 | React + Vite + TypeScript |
 | 後端 | Node.js + Express |
 | 即時語音 | Gemini Live（`gemini-4-live`，瀏覽器以短效權杖直接連線）；備援為 Groq Whisper＋瀏覽器朗讀 |
-| LLM | Groq API（免費額度每個模型每天 100 次，用完自動換下一個模型；可選用 Gemini 備援） |
+| LLM | Gemini 優先，額度用完或連不上時自動改用 Groq（`.env` 設 `LLM_FIRST=groq` 可對調） |
 | STT | Browser Web Speech API |
 | TTS | Browser SpeechSynthesis |
 | 資料保存 | SQLite |

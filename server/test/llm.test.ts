@@ -112,6 +112,11 @@ describe("withFallback", () => {
     expect((await withFallback([a.llm, b.llm]).complete(req)).text).toBe("from b");
   });
 
+  it("lets the backup vendor answer when the first rejects the request", async () => {
+    const [a, b] = [setup(status(400)), setup(ok("from b"))];
+    expect((await withFallback([a.llm, b.llm]).complete(req)).text).toBe("from b");
+  });
+
   it("reports a bad key instead of hiding it, and the first error when all fail", async () => {
     const b = setup(ok("unused"));
     expect(await errorCode(withFallback([setup(status(401)).llm, b.llm]).complete(req))).toBe("LLM_UNAUTHORIZED");

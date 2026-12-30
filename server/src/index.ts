@@ -13,10 +13,9 @@ const db = openDatabase(config.databasePath);
 
 const { groqApiKey, groqModels, groqVisionModel, geminiApiKey, geminiModel } = config;
 const chain = (models: string[]) => {
-  const providers = [
-    ...(groqApiKey ? models.map((model) => createProvider({ vendor: GROQ, apiKey: groqApiKey, model })) : []),
-    ...(geminiApiKey ? [createProvider({ vendor: GEMINI, apiKey: geminiApiKey, model: geminiModel })] : []),
-  ];
+  const groq = groqApiKey ? models.map((model) => createProvider({ vendor: GROQ, apiKey: groqApiKey, model })) : [];
+  const gemini = geminiApiKey ? [createProvider({ vendor: GEMINI, apiKey: geminiApiKey, model: geminiModel })] : [];
+  const providers = config.llmFirst === "groq" ? [...groq, ...gemini] : [...gemini, ...groq];
   return providers.length ? withFallback(providers) : null;
 };
 const llm = chain(groqModels);

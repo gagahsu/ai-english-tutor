@@ -99,7 +99,7 @@ export function SettingsPage() {
           <li>「即時對話」會把你的聲音、這堂課的教材，以及老師記得的事傳給 Google Gemini；使用免費方案時，Google 可能用這些內容改進其產品。</li>
           <li>「備援語音」會把你說的每句話傳給 Groq 轉成文字。</li>
           <li>「一句一句來」的語音辨識由瀏覽器提供；Chrome 會傳到 Google、Edge 會傳到 Microsoft 的雲端辨識。</li>
-          <li>你的文字回答與課程教材（含匯入的 PDF 文字）會傳給 Groq 產生老師回覆；若你設定了 Gemini 備援，Groq 額度用完時會改傳給 Google，而 Google 免費方案的內容可能被用來改進其產品。文字很少的圖片頁會把該頁畫面一併傳去讀出圖中文字。完整的 PDF 檔案只存在你的電腦。</li>
+          <li>你的文字回答與課程教材（含匯入的 PDF 文字）會傳給 Google Gemini 產生老師回覆，Gemini 無法使用時改傳給 Groq（只設定其中一個時就只用那一個）。Google 免費方案的內容可能被用來改進其產品。文字很少的圖片頁會把該頁畫面一併傳去讀出圖中文字。完整的 PDF 檔案只存在你的電腦。</li>
           <li>API 金鑰只存在伺服器，不會出現在瀏覽器。</li>
         </ul>
       </section>

@@ -123,7 +123,7 @@ export function createProvider({
 }
 
 // Another model can still answer after these; a bad key must be reported, not hidden.
-const TRY_NEXT = new Set(["LLM_RATE_LIMIT", "LLM_MODEL_UNAVAILABLE", "LLM_UNREACHABLE", "LLM_TOO_LARGE"]);
+const TRY_NEXT = new Set(["LLM_RATE_LIMIT", "LLM_MODEL_UNAVAILABLE", "LLM_UNREACHABLE", "LLM_TOO_LARGE", "LLM_ERROR"]);
 
 /**
  * Tries the providers in order. Free quotas are counted per model, so when one runs out in the
