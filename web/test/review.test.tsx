@@ -15,7 +15,7 @@ const finished: Session = {
   questionIndex: 0,
   lessonId: "l1",
   lessonTitle: "A2 基礎會話z 1/10",
-  settings: { correctionMode: "balanced", speechRate: 1, teachingLanguage: "english", studentLevel: "A2", locale: "zh-TW", sttLanguage: "en-US" },
+  settings: { correctionMode: "balanced", speechRate: 1, teachingLanguage: "english", studentLevel: "A2", locale: "zh-TW", sttLanguage: "en-US", teacher: "zoe", teacherVoice: null, customTeacherName: "", customTeacherAbout: "" },
   startedAt: "2026-10-28T10:00:00Z",
   endedAt: "2026-10-28T10:30:00Z",
   turns: [

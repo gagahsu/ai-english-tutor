@@ -2,7 +2,7 @@ import { printedText } from "../lessons/study.js";
 import type { Lesson, Section } from "../lessons/types.js";
 import { teachableSections, type TurnPlan } from "../sessions/controller.js";
 import type { Session, TurnRecord } from "../sessions/types.js";
-import { PERSONA, TEACHER_NAME } from "./persona.js";
+import { chosenTeacher, type Teacher } from "./persona.js";
 import type { LiveSetup, LiveTool } from "./provider.js";
 
 /** All sections share this much handout text (about 7K tokens). */
@@ -150,7 +150,7 @@ function recap(turns: TurnRecord[]): string {
 }
 
 /** One teacher for the whole class: she has every section, so she never forgets what was said earlier. */
-export function liveSetup(lesson: Lesson, session: Session, plan: TurnPlan, turns: TurnRecord[], memory = "", today = new Date()): LiveSetup {
+export function liveSetup(lesson: Lesson, session: Session, plan: TurnPlan, turns: TurnRecord[], memory = "", teacher: Teacher = chosenTeacher(session.settings), today = new Date()): LiveSetup {
   const { section, questionIndex, question } = plan.current;
   const { studentLevel: level, speechRate } = session.settings;
   const sections = teachableSections(lesson);
@@ -159,10 +159,10 @@ export function liveSetup(lesson: Lesson, session: Session, plan: TurnPlan, turn
   const now = `section ${at} ("${section.title}")${question ? `, question ${questionIndex + 1}: "${question}"` : ""}`;
 
   return {
-    systemInstruction: `You are ${TEACHER_NAME}, an English teacher in a live one-on-one voice class with an adult from Taiwan at CEFR ${level} level.
+    systemInstruction: `You are ${teacher.name}, an English teacher in a live one-on-one voice class with an adult from Taiwan at CEFR ${level} level.
 You both look at the same handout on screen. This is a real conversation: the student can interrupt you at any time.
 
-${PERSONA}
+${teacher.persona}
 
 How you speak:
 - English first, in short, simple ${level} sentences. Usually 1 to 3 sentences.
@@ -234,5 +234,19 @@ You are now at ${now}. Do not greet again and do not start anything over. Go on 
     : `This is the start of the class. Greet the student like a friend, in one or two short sentences${memory ? "" : ", with your name"}, then begin with ${now}.`
 }`,
     tools: LIVE_TOOLS,
+    voice: teacher.voice,
+  };
+}
+
+/** A few spoken sentences for the settings page, in the same voice and character as in class. */
+export function previewSetup(teacher: Teacher, level: string): LiveSetup {
+  return {
+    systemInstruction: `${teacher.persona}
+
+This is only a short sample of your voice for a student from Taiwan at CEFR ${level} level who is choosing a teacher.
+Speak clearly, in simple English. Say hello with your name, tell one tiny thing about yourself that shows your character,
+and end by inviting them to class. Three short sentences, then stop. Speak only English.`,
+    tools: [],
+    voice: teacher.voice,
   };
 }

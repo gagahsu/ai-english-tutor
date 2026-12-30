@@ -934,3 +934,43 @@ button.small {
   font-size: 0.8rem;
   opacity: 0.6;
 }
+
+.teachers ul {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+.teachers li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.teachers li[data-chosen] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.teachers li label {
+  display: flex;
+  flex: 1;
+  gap: 0.75rem;
+  align-items: flex-start;
+  cursor: pointer;
+}
+.teachers li button {
+  flex: none;
+}
+.teachers form {
+  display: grid;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+.teachers form label {
+  display: grid;
+  gap: 0.25rem;
+}

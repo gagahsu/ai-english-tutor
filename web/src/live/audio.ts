@@ -68,11 +68,45 @@ export async function openAudio(): Promise<AudioIO> {
   };
   context.createMediaStreamSource(stream).connect(mic);
 
-  const queued = new Set<AudioBufferSourceNode>();
-  let nextStart = 0;
+  const speaker = createSpeaker(context, () => idleHandler());
   return {
     onMic: (handler) => void (micHandler = handler),
     onIdle: (handler) => void (idleHandler = handler),
+    get playing() {
+      return speaker.playing;
+    },
+    play: speaker.play,
+    flush: speaker.flush,
+    close() {
+      micHandler = () => {};
+      idleHandler = () => {};
+      stream.getTracks().forEach((t) => t.stop());
+      void context.close();
+    },
+  };
+}
+
+export type Speaker = Pick<AudioIO, "play" | "flush" | "playing"> & { close(): void };
+
+/** Plays speech without opening the microphone. Call it from a click, or the browser keeps it silent. */
+export function openSpeaker(onIdle: () => void): Speaker {
+  const context = new AudioContext();
+  void context.resume();
+  const speaker = createSpeaker(context, () => onIdle());
+  return {
+    get playing() {
+      return speaker.playing;
+    },
+    play: speaker.play,
+    flush: speaker.flush,
+    close: () => void context.close(),
+  };
+}
+
+function createSpeaker(context: AudioContext, onIdle: () => void): Pick<AudioIO, "play" | "flush" | "playing"> {
+  const queued = new Set<AudioBufferSourceNode>();
+  let nextStart = 0;
+  return {
     get playing() {
       return queued.size > 0;
     },
@@ -89,7 +123,7 @@ export async function openAudio(): Promise<AudioIO> {
       nextStart += buffer.duration;
       queued.add(node);
       node.onended = () => {
-        if (queued.delete(node) && !queued.size) idleHandler();
+        if (queued.delete(node) && !queued.size) onIdle();
       };
     },
     flush() {
@@ -97,14 +131,7 @@ export async function openAudio(): Promise<AudioIO> {
       queued.clear();
       nextStart = 0;
       nodes.forEach((n) => n.stop());
-      if (nodes.length) idleHandler();
-    },
-    close() {
-      micHandler = () => {};
-      idleHandler = () => {};
-      queued.clear();
-      stream.getTracks().forEach((t) => t.stop());
-      void context.close();
+      if (nodes.length) onIdle();
     },
   };
 }

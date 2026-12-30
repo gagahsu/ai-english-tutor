@@ -5,7 +5,6 @@ import type { LiveProvider, LiveSetup } from "./provider.js";
 export interface GeminiLiveOptions {
   apiKey: string;
   model: string;
-  voice: string;
   captionModel: string;
   baseUrl?: string;
   /** Google documents v1beta for these tokens, but its SDK still warns that they need v1alpha. */
@@ -22,21 +21,25 @@ const SILENCE_MS = 1_200;
 const COMPRESS_AT = 48_000;
 const COMPRESS_TO = 32_000;
 
-export function liveConfig(setup: LiveSetup, voice: string): LiveConnectConfig {
+export function liveConfig(setup: LiveSetup): LiveConnectConfig {
   return {
     responseModalities: [Modality.AUDIO],
-    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: setup.voice } } },
     systemInstruction: { parts: [{ text: setup.systemInstruction }] },
-    tools: [
-      {
-        functionDeclarations: setup.tools.map((t) => ({
-          name: t.name,
-          description: t.description,
-          behavior: Behavior.NON_BLOCKING,
-          ...(t.parameters ? { parametersJsonSchema: t.parameters } : {}),
-        })),
-      },
-    ],
+    ...(setup.tools.length
+      ? {
+          tools: [
+            {
+              functionDeclarations: setup.tools.map((t) => ({
+                name: t.name,
+                description: t.description,
+                behavior: Behavior.NON_BLOCKING,
+                ...(t.parameters ? { parametersJsonSchema: t.parameters } : {}),
+              })),
+            },
+          ],
+        }
+      : {}),
     // Only a signal that the student spoke, and a fallback for the captions. Give it no vocabulary: with
     // the handout in context it already writes handout sentences the student never said.
     inputAudioTranscription: {},
@@ -52,7 +55,7 @@ export const captionConfig: LiveConnectConfig = {
   inputAudioTranscription: { languageCodes: [], mode: AudioTranscriptionConfigMode.VERBATIM },
 };
 
-export function createGeminiLive({ apiKey, model, voice, captionModel, baseUrl, apiVersion = "v1beta", log = (line) => console.info(line) }: GeminiLiveOptions): LiveProvider {
+export function createGeminiLive({ apiKey, model, captionModel, baseUrl, apiVersion = "v1beta", log = (line) => console.info(line) }: GeminiLiveOptions): LiveProvider {
   const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion, timeout: 15_000, ...(baseUrl ? { baseUrl } : {}) } });
 
   async function mint(forModel: string, config: LiveConnectConfig, uses: number, startWithinMinutes: number, minutes: number) {
@@ -86,7 +89,7 @@ export function createGeminiLive({ apiKey, model, voice, captionModel, baseUrl, 
 
   return {
     model,
-    createToken: (setup) => mint(model, liveConfig(setup, voice), 1, 2, TOKEN_MINUTES),
+    createToken: (setup) => mint(model, liveConfig(setup), 1, 2, TOKEN_MINUTES),
     // A transcription connection lasts about ten minutes, so one class needs several.
     createCaptionToken: () => mint(captionModel, captionConfig, 30, 180, 180),
   };

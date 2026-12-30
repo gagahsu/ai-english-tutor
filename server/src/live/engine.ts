@@ -10,7 +10,9 @@ import { newCorrections } from "../sessions/engine.js";
 import { getSession, listFeedback, listTurns, saveLiveTurn, saveProgress, updateTranscript } from "../sessions/repository.js";
 import { PRONUNCIATION, type Progress, type Session } from "../sessions/types.js";
 import { toProgressView } from "../sessions/views.js";
-import { liveSetup, scriptLines } from "./prompt.js";
+import { getSettings, settingsSchema } from "../settings.js";
+import { chosenTeacher } from "./persona.js";
+import { liveSetup, previewSetup, scriptLines } from "./prompt.js";
 import type { LiveProvider } from "./provider.js";
 
 /** Above this, the teacher's question is taken to be that lesson question. */
@@ -68,12 +70,22 @@ export async function classPosition(db: Db, sessionId: string) {
 /** A token for this class. The class goes on from the saved turns, so this also reconnects. */
 export async function connectLive(db: Db, live: LiveProvider, sessionId: string) {
   const { session, lesson, plan } = activeClass(db, sessionId);
+  // The current choice, not the one the class started with, so a change also reaches a continued class.
+  const teacher = chosenTeacher(getSettings(db));
   const [token, captions] = await Promise.all([
-    live.createToken(liveSetup(lesson, session, plan, listTurns(db, sessionId), memoryText(db, sessionId))),
+    live.createToken(liveSetup(lesson, session, plan, listTurns(db, sessionId), memoryText(db, sessionId), teacher)),
     // Without captions the class still works, with the teacher's own, less faithful transcript.
     live.createCaptionToken().catch(() => null),
   ]);
   return { ...token, captions, position: await classPosition(db, sessionId), script: scriptLines(lesson), sections: teachableSections(lesson).map((s) => s.id) };
+}
+
+export const previewSchema = settingsSchema.pick({ teacher: true, teacherVoice: true, customTeacherName: true, customTeacherAbout: true }).partial().strict();
+
+/** A token to hear a teacher before choosing them; nothing is saved. */
+export function connectPreview(db: Db, live: LiveProvider, choice: z.infer<typeof previewSchema>) {
+  const settings = getSettings(db);
+  return live.createToken(previewSetup(chosenTeacher({ ...settings, ...choice }), settings.studentLevel));
 }
 
 /** Saves what was said. Speech is never "verified": the student can drop misheard corrections after class. */

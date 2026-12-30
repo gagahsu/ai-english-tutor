@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, type Settings } from "../api";
 import { useDeps } from "../deps";
+import { TeacherPicker } from "./TeacherPicker";
 import { MIC_ERROR_TEXT, startMicMeter, type MicCheckError, type MicMeter } from "../voice/mic";
 
 const LEVELS: Settings["studentLevel"][] = ["A1", "A2", "B1", "B2", "C1", "C2"];
@@ -79,6 +80,8 @@ export function SettingsPage() {
         </section>
       )}
 
+      {settings && <TeacherPicker settings={settings} onSave={save} />}
+
       <section className="devices">
         <h2>裝置檢查</h2>
         <MicCheck />
@@ -96,7 +99,7 @@ export function SettingsPage() {
         <h2>隱私與資料傳輸</h2>
         <ul>
           <li>網站不會錄下或保存你的聲音，只保存文字回答與糾錯紀錄。</li>
-          <li>「即時對話」會把你的聲音、這堂課的教材，以及老師記得的事傳給 Google Gemini；使用免費方案時，Google 可能用這些內容改進其產品。</li>
+          <li>「即時對話」會把你的聲音、這堂課的教材、老師記得的事和你寫的老師人設傳給 Google Gemini；使用免費方案時，Google 可能用這些內容改進其產品。</li>
           <li>「備援語音」會把你說的每句話傳給 Groq 轉成文字。</li>
           <li>「一句一句來」的語音辨識由瀏覽器提供；Chrome 會傳到 Google、Edge 會傳到 Microsoft 的雲端辨識。</li>
           <li>你的文字回答與課程教材（含匯入的 PDF 文字）會傳給 Google Gemini 產生老師回覆，Gemini 無法使用時改傳給 Groq（只設定其中一個時就只用那一個）。Google 免費方案的內容可能被用來改進其產品。文字很少的圖片頁會把該頁畫面一併傳去讀出圖中文字。完整的 PDF 檔案只存在你的電腦。</li>
@@ -107,7 +110,7 @@ export function SettingsPage() {
   );
 }
 
-/** What Zoe remembers from earlier classes; each line can be removed. */
+/** What the live teacher remembers from earlier classes; each line can be removed. */
 function TeacherNotes() {
   const { api } = useDeps();
   const [notes, setNotes] = useState<{ id: string; text: string; createdAt: string }[] | null>(null);

@@ -9,6 +9,7 @@ export interface LiveSetup {
   /** Teacher-only: holds the answer key, so it is locked into the token and never sent to the browser. */
   systemInstruction: string;
   tools: LiveTool[];
+  voice: string;
 }
 
 export interface LiveToken {

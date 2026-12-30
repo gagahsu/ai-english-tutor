@@ -64,8 +64,7 @@ const settings: Settings = {
   teachingLanguage: "english",
   studentLevel: "A2",
   locale: "zh-TW",
-  sttLanguage: "en-US",
-};
+  sttLanguage: "en-US", teacher: "zoe", teacherVoice: null, customTeacherName: "", customTeacherAbout: "" };
 
 const lesson: Lesson = {
   id: "l1",

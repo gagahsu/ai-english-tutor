@@ -263,8 +263,7 @@ describe("settings", () => {
       studentLevel: "A2",
       locale: "zh-TW",
       sttLanguage: "en-US",
-      voiceMode: "live",
-    });
+      voiceMode: "live", teacher: "zoe", teacherVoice: null, customTeacherName: "", customTeacherAbout: "" });
     await request(app).put("/api/settings").send({ speechRate: 9 }).expect(400);
     await request(app).put("/api/settings").send({ apiKey: "x" }).expect(400);
     const updated = await request(app).put("/api/settings").send({ speechRate: 0.8, studentLevel: "B1" }).expect(200);

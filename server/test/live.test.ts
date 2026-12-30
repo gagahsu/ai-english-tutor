@@ -218,6 +218,36 @@ describe("live class", () => {
   });
 });
 
+describe("choosing a teacher", () => {
+  const setup = () => live.setups.at(-1)!;
+  it("teaches as the chosen person, also in a class that is continued", async () => {
+    const { id } = await open();
+    await request(app).post(`/api/sessions/${id}/live/connect`).expect(200);
+    expect(setup()).toMatchObject({ voice: "Kore", systemInstruction: expect.stringContaining("You are Zoe") });
+    await request(app).put("/api/settings").send({ teacher: "grace" }).expect(200);
+    await request(app).post(`/api/sessions/${id}/live/connect`).expect(200);
+    expect(setup()).toMatchObject({ voice: "Sulafat", systemInstruction: expect.stringContaining("You are Grace") });
+    expect(setup().systemInstruction).not.toContain("Waffles");
+    await request(app).put("/api/settings").send({ teacherVoice: "Puck" }).expect(200);
+    await request(app).post(`/api/sessions/${id}/live/connect`).expect(200);
+    expect(setup().voice).toBe("Puck");
+    await request(app).put("/api/settings").send({ teacherVoice: "Nobody" }).expect(400);
+  });
+
+  it("lists the choices, and lets one be heard without saving or teaching anything", async () => {
+    const { body } = await request(app).get("/api/teachers").expect(200);
+    expect(body.voices).toHaveLength(30);
+    expect(body.teachers.map((t: { name: string }) => t.name)).toEqual(["Zoe", "Owen", "Maya", "Grace"]);
+    for (const t of body.teachers) expect(body.voices.map((v: { name: string }) => v.name)).toContain(t.voice);
+    const choice = { teacher: "custom", teacherVoice: "Fenrir", customTeacherName: "Leo", customTeacherAbout: "紐約的廚師，愛開玩笑" };
+    expect((await request(app).post("/api/teachers/preview").send(choice).expect(200)).body.token).toBeTruthy();
+    expect(setup()).toMatchObject({ voice: "Fenrir", tools: [] });
+    expect(setup().systemInstruction).toContain("紐約的廚師");
+    expect(liveConfig(setup()).tools).toBeUndefined();
+    expect((await request(app).get("/api/settings")).body.teacher).toBe("zoe");
+  });
+});
+
 describe("the teacher's memory", () => {
   const finish = async (id: string, notes: string[]) => {
     llm.reply(JSON.stringify({ overviewZh: "好。", naturalExpressions: [], nextSteps: [], notes }));
@@ -351,13 +381,13 @@ describe("role-play script", () => {
 });
 
 it("tells speech recognition nothing about the lesson", () => {
-  const config = liveConfig({ systemInstruction: "x", tools: [] }, "Kore");
+  const config = liveConfig({ systemInstruction: "x", tools: [], voice: "Kore" });
   expect(config.inputAudioTranscription).toEqual({});
   expect(captionConfig).toEqual({ responseModalities: ["TEXT"], inputAudioTranscription: { languageCodes: [], mode: "VERBATIM" } });
 });
 
 it("remembers a long class, never waits for tools, and gives a learner time to think", () => {
-  const config = liveConfig({ systemInstruction: "x", tools: [{ name: "mark_progress", description: "d" }] }, "Kore");
+  const config = liveConfig({ systemInstruction: "x", tools: [{ name: "mark_progress", description: "d" }], voice: "Kore" });
   expect(Number(config.contextWindowCompression?.triggerTokens)).toBeGreaterThanOrEqual(40_000);
   expect(JSON.stringify(config.tools)).toContain('"behavior":"NON_BLOCKING"');
   expect(config.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs).toBeGreaterThanOrEqual(1_000);

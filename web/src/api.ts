@@ -12,7 +12,20 @@ export interface Settings {
   locale: "zh-TW";
   sttLanguage: SttLanguage;
   voiceMode?: VoiceMode;
+  teacher: TeacherId;
+  /** Null: the teacher's own voice. */
+  teacherVoice: string | null;
+  customTeacherName: string;
+  customTeacherAbout: string;
 }
+
+export type TeacherId = "zoe" | "owen" | "maya" | "grace" | "custom";
+export type TeacherChoice = Pick<Settings, "teacher" | "teacherVoice" | "customTeacherName" | "customTeacherAbout">;
+export interface TeacherList {
+  teachers: { id: TeacherId; name: string; voice: string; aboutZh: string }[];
+  voices: { name: string; gender: "female" | "male"; styleZh: string }[];
+}
+export type PreviewToken = Pick<LiveConnection, "token" | "model" | "apiVersion" | "baseUrl">;
 
 export interface LessonSummary {
   id: string;
@@ -268,6 +281,8 @@ export const api = {
   updateSettings: (patch: Partial<Settings>) => request<Settings>("PUT", "/api/settings", patch),
   startSession: (lessonId: string, sectionId?: string) => request<Session>("POST", "/api/sessions", { lessonId, sectionId }),
   startLiveSession: (lessonId: string, sectionId?: string) => request<Session>("POST", "/api/sessions", { lessonId, sectionId, live: true }),
+  teachers: () => request<TeacherList>("GET", "/api/teachers"),
+  previewTeacher: (choice: TeacherChoice) => request<PreviewToken>("POST", "/api/teachers/preview", choice),
   voiceStatus: () => request<VoiceStatus>("GET", "/api/voice/status"),
   classPosition: (id: string) => request<ClassPosition>("GET", `/api/sessions/${encodeURIComponent(id)}/position`),
   connectLive: (id: string) => request<LiveConnection>("POST", `/api/sessions/${encodeURIComponent(id)}/live/connect`),

@@ -17,7 +17,8 @@ import {
 import { sectionContentSchema } from "./lessons/types.js";
 import { toStudentLesson, toStudentLessonListItem } from "./lessons/views.js";
 import { gradeMatching, studyGuide, toStudyView } from "./lessons/study.js";
-import { classPosition, connectLive, editSchema, editSpokenTurn, liveTurnSchema, moveLive, progressSchema, recordLiveTurn } from "./live/engine.js";
+import { classPosition, connectLive, connectPreview, editSchema, editSpokenTurn, liveTurnSchema, moveLive, previewSchema, progressSchema, recordLiveTurn } from "./live/engine.js";
+import { CHARACTERS, VOICES } from "./live/persona.js";
 import type { LiveProvider } from "./live/provider.js";
 import type { LlmProvider } from "./llm/provider.js";
 import { exportLearningData, finishSession, sessionList, sessionView, startSession, submitTurn } from "./sessions/engine.js";
@@ -66,6 +67,14 @@ export function createApp({ db, llm, vision = null, live = null, stt = null, web
 
   app.get("/api/voice/status", (_req, res) => {
     res.json({ live: live ? { configured: true, model: live.model } : { configured: false }, handsFree: { configured: !!stt && !!llm } });
+  });
+
+  app.get("/api/teachers", (_req, res) => {
+    res.json({ teachers: CHARACTERS.map(({ id, name, voice, aboutZh }) => ({ id, name, voice, aboutZh })), voices: VOICES });
+  });
+
+  app.post("/api/teachers/preview", async (req, res) => {
+    res.json(await connectPreview(db, requireLive(), previewSchema.parse(req.body)));
   });
 
   app.get("/api/llm/status", (_req, res) => {
