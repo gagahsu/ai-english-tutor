@@ -1,6 +1,12 @@
 import type { z } from "zod";
 import type { CompletionRequest, LlmProvider } from "./provider.js";
 
+export interface StructuredOptions {
+  /** Show the model its invalid reply on the retry. Turn off for long outputs that would exceed the token limit. */
+  echo?: boolean;
+  onInvalid?: (reason: string) => void;
+}
+
 export type StructuredResult<T> = { ok: true; value: T } | { ok: false; raw: string };
 
 /**
@@ -12,6 +18,7 @@ export async function completeStructured<S extends z.ZodType>(
   llm: LlmProvider,
   req: CompletionRequest,
   schema: S,
+  { echo = true, onInvalid }: StructuredOptions = {},
 ): Promise<StructuredResult<z.output<S>>> {
   let messages = req.messages;
   let raw = "";
@@ -19,14 +26,23 @@ export async function completeStructured<S extends z.ZodType>(
     raw = (await llm.complete({ ...req, messages, json: true })).text;
     const problem = check(raw, schema);
     if (problem.ok) return problem;
-    messages = [
-      ...req.messages,
-      { role: "assistant", content: raw },
-      {
-        role: "user",
-        content: `Your reply was not valid for the required JSON format (${problem.reason}). Reply again with only the corrected JSON object.`,
-      },
-    ];
+    onInvalid?.(problem.reason);
+    messages = echo
+      ? [
+          ...req.messages,
+          { role: "assistant", content: raw },
+          {
+            role: "user",
+            content: `Your reply was not valid for the required JSON format (${problem.reason}). Reply again with only the corrected JSON object.`,
+          },
+        ]
+      : [
+          ...req.messages,
+          {
+            role: "user",
+            content: `An earlier attempt was not valid for the required JSON format (${problem.reason}). Write the complete JSON object and avoid that mistake.`,
+          },
+        ];
   }
   return { ok: false, raw };
 }

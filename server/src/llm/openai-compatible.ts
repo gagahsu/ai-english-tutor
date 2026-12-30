@@ -98,8 +98,10 @@ export function createProvider({
 
         const { res, body } = reply;
         if (res.ok) {
-          line(`status=200 tokens=${body.usage?.prompt_tokens ?? "?"}+${body.usage?.completion_tokens ?? "?"}`);
-          return { text: body.choices?.[0]?.message?.content ?? "" };
+          const choice = body.choices?.[0];
+          const cut = choice?.finish_reason === "length" ? " finish=length" : "";
+          line(`status=200 tokens=${body.usage?.prompt_tokens ?? "?"}+${body.usage?.completion_tokens ?? "?"}${cut}`);
+          return { text: choice?.message?.content ?? "" };
         }
         line(`status=${res.status}`);
 
@@ -156,7 +158,7 @@ const withImage = (messages: ChatMessage[], url: string) =>
   );
 
 interface ChatResponse {
-  choices?: { message?: { content?: string | null } }[];
+  choices?: { message?: { content?: string | null }; finish_reason?: string }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number };
   error?: { message?: string; code?: string | number; failed_generation?: string };
 }

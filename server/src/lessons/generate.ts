@@ -19,34 +19,68 @@ export const generateRequestSchema = z.object({
 export type GenerateRequest = z.infer<typeof generateRequestSchema>;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
-const qa = z.object({ question: text(300), answer: text(500) });
+/** Opinion questions have no right answer, so models leave it empty. */
+const OPEN_ANSWER = "Open question: any sensible answer is fine.";
+const qa = z.object({ question: text(600), answer: text(1_000) });
+const openQa = z.object({ question: text(600), answer: text(1_000).default(OPEN_ANSWER) });
+
+/**
+ * One bad item or one item too many must not cost the whole lesson: unusable items are dropped
+ * and extra ones cut. Only a list that ends up too short is an error.
+ */
+const list = <T extends z.ZodType>(item: T, min: number, max: number) =>
+  z
+    .array(z.unknown())
+    .transform((items) => items.filter((i) => item.safeParse(i).success).slice(0, max))
+    .pipe(z.array(item).min(min));
 
 export const BLANK = /\{\{\s*([^{}]+?)\s*\}\}/g;
+const MIN_BLANKS = 3;
+const MAX_BLANKS = 8;
 const blanksIn = (passage: string) => [...passage.matchAll(BLANK)].map((m) => m[1]!);
 
+/** Opens surplus blanks, and when there are too few, blanks out vocabulary found in the passage. */
+function fixBlanks(passage: string, terms: string[]): string {
+  let n = 0;
+  let fixed = passage.replace(BLANK, (blank, word: string) => (++n > MAX_BLANKS ? word : blank));
+  for (const term of terms) {
+    if (blanksIn(fixed).length >= MIN_BLANKS) break;
+    if (blanksIn(fixed).some((b) => b.toLowerCase() === term.toLowerCase())) continue;
+    const word = new RegExp(`(?<![\\w{])${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w}])`, "i");
+    // Split around existing blanks, so a word inside one is never wrapped again.
+    const parts = fixed.split(/(\{\{[^{}]*\}\})/);
+    const at = parts.findIndex((part) => !part.startsWith("{{") && word.test(part));
+    if (at >= 0) parts[at] = parts[at]!.replace(word, (found) => `{{${found}}}`);
+    fixed = parts.join("");
+  }
+  return fixed;
+}
+
 /** One lesson, shaped like the user's real classes: talk, read, discuss, then use the grammar. */
-export const handoutSchema = z.object({
-  titleEn: text(80),
-  titleZh: text(40),
-  shortTalk: z.array(text(200)).min(2).max(4),
-  vocabulary: z.array(z.object({ term: text(60), meaningZh: text(60), example: text(250) })).min(4).max(10),
-  reading: z.object({
-    title: text(100),
-    passage: text(2_500).refine((p) => blanksIn(p).length >= 3 && blanksIn(p).length <= 8, "needs 3 to 8 {{blanks}}"),
-    questions: z.array(qa).min(2).max(5),
-  }),
-  conversation: z.object({
-    lines: z.array(z.object({ speaker: text(30), text: text(300) })).min(6).max(14),
-    questions: z.array(qa).min(2).max(4),
-  }),
-  grammar: z.object({
-    point: text(100),
-    explanation: text(400),
-    groups: z.array(z.object({ label: text(60), examples: z.array(text(200)).min(1).max(4) })).min(1).max(4),
-    practice: z.array(qa).min(3).max(6),
-  }),
-  situations: z.array(text(300)).min(2).max(4),
-});
+export const handoutSchema = z
+  .object({
+    titleEn: text(160),
+    titleZh: text(80),
+    shortTalk: list(text(400), 2, 4),
+    vocabulary: list(z.object({ term: text(80), meaningZh: text(200), example: text(400) }), 3, 10),
+    reading: z.object({ title: text(200), passage: text(4_000), questions: list(openQa, 1, 5) }),
+    conversation: z.object({
+      lines: list(z.object({ speaker: text(40), text: text(500) }), 4, 14),
+      questions: list(openQa, 1, 4),
+    }),
+    grammar: z.object({
+      point: text(200),
+      explanation: text(800),
+      groups: list(z.object({ label: text(120), examples: list(text(300), 1, 4) }), 1, 4),
+      practice: list(qa, 2, 6),
+    }),
+    situations: list(text(500), 1, 4),
+  })
+  .transform((h) => ({
+    ...h,
+    reading: { ...h.reading, passage: fixBlanks(h.reading.passage, h.vocabulary.map((v) => v.term)) },
+  }))
+  .refine((h) => blanksIn(h.reading.passage).length > 0, { path: ["reading", "passage"], message: "needs 4 to 6 {{blanks}}" });
 export type Handout = z.infer<typeof handoutSchema>;
 
 let running = false;
@@ -61,8 +95,14 @@ export async function generateLesson(db: Db, llm: LlmProvider, request: Generate
       llm,
       { messages: messages(request, level), maxTokens: 6_000, temperature: 0.7, timeoutMs: 120_000, rateLimitWaitMs: 65_000, purpose: "generate" },
       handoutSchema,
+      {
+        // A whole lesson sent back for correction exceeds Groq's 8K tokens a minute, so it is written afresh.
+        echo: false,
+        // Field names and rules only, never content (NFR-06).
+        onInvalid: (reason) => console.warn(`[generate] invalid output: ${reason}`),
+      },
     );
-    if (!result.ok) throw new AppError(502, "GENERATION_FAILED", "AI 這次沒有寫出完整的教材，請再試一次，或把主題寫得更具體。");
+    if (!result.ok) throw new AppError(502, "GENERATION_FAILED", "AI 連寫兩次都沒有寫出完整的教材，和你的主題無關，請再按一次。");
     const handout = result.value;
     const { data, pageOf, pages } = await renderHandout(handout, level);
     const title = `${level} ${handout.titleEn} ${handout.titleZh}`;

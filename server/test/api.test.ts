@@ -136,6 +136,34 @@ describe("lesson generation", () => {
     const res = await request(app).post("/api/lessons/generate").send({ topic: "x" }).expect(502);
     expect(res.body.error.code).toBe("GENERATION_FAILED");
     expect((await request(app).get("/api/lessons")).body.lessons).toEqual([]);
+    // Sending the long invalid lesson back would exceed Groq's tokens per minute.
+    expect(llm.requests[1]!.messages.map((m) => m.role)).toEqual(["system", "user", "user"]);
+    expect(llm.requests[1]!.messages.at(-1)!.content).toContain("reading.passage");
+  });
+
+  it("keeps a lesson with small slips: open answers left empty, broken or extra items, missing blanks", async () => {
+    const sloppy = {
+      ...handout,
+      vocabulary: [...handout.vocabulary, { term: "no meaning" }, ...Array.from({ length: 9 }, (_, i) => ({ term: `w${i}`, meaningZh: "字", example: "Hi." }))],
+      reading: {
+        ...handout.reading,
+        passage: "The {{fresh}} fruit is at the stall. You can bargain there. Fresh and ripe!",
+        questions: [handout.reading.questions[0], { question: "What do you think?", answer: "" }],
+      },
+    };
+    llm.reply(JSON.stringify(sloppy));
+    const { body } = await request(app).post("/api/lessons/generate").send({ topic: "x" }).expect(201);
+    expect(llm.requests).toHaveLength(1);
+    const { sections } = getLesson(db, body.lesson.id)!;
+    expect(sections.find((s) => s.kind === "vocabulary")!.vocabulary).toHaveLength(10);
+    const answers = sections.find((s) => s.kind === "reading")!.referenceAnswers;
+    expect(answers.map((a) => a.answer)).toEqual(["fresh", "stall", "bargain", "On Sunday.", expect.stringContaining("Open question")]);
+  });
+
+  it("opens blanks beyond the eighth", () => {
+    const passage = Array.from({ length: 10 }, (_, i) => `{{w${i}}}`).join(" ");
+    const parsed = handoutSchema.parse({ ...handout, reading: { ...handout.reading, passage } });
+    expect(parsed.reading.passage).toMatch(/\{\{w7\}\} w8 w9$/);
   });
 
   it("needs a topic and an LLM", async () => {
