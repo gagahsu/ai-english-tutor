@@ -295,6 +295,8 @@ export const api = {
   // Summaries can take a while (one LLM call), so no short timeout here.
   finishSession: (id: string) => request<Session>("POST", `/api/sessions/${encodeURIComponent(id)}/finish`),
   deleteSession: (id: string) => request<null>("DELETE", `/api/sessions/${encodeURIComponent(id)}`),
+  listNotes: () => request<{ notes: { id: string; text: string; createdAt: string }[] }>("GET", "/api/notes").then((r) => r.notes),
+  deleteNote: (id: string) => request<null>("DELETE", `/api/notes/${encodeURIComponent(id)}`),
   deleteAllSessions: () => request<{ deleted: number }>("DELETE", "/api/sessions?confirm=all"),
   submitTurn: (
     sessionId: string,

@@ -28,6 +28,7 @@ import {
   type NewStudentTurn,
   type NewTeacherTurn,
 } from "./repository.js";
+import { listNotes, saveNotes } from "./memory.js";
 import { buildSummary } from "./summary.js";
 import { CONVERSATION, teacherOutputSchema, type TeacherOutput, type TurnInput } from "./types.js";
 import { toProgressView, toSessionListItem, toSessionView, toTurnView } from "./views.js";
@@ -278,13 +279,15 @@ export async function finishSession(db: Db, llm: LlmProvider | null, sessionId: 
   if (busy.has(sessionId)) throw new AppError(409, "TURN_IN_PROGRESS", "老師還在回覆上一個回答，請稍候再結束。");
   busy.add(sessionId);
   try {
-    const summary = await buildSummary(llm, {
+    const { summary, notes } = await buildSummary(llm, {
       lesson: getLesson(db, session.lessonId)!,
       session,
       turns: listTurns(db, sessionId),
       feedback: listFeedback(db, sessionId),
       now: now().toISOString(),
+      knownNotes: listNotes(db, 30).map((n) => n.text),
     });
+    if (!summary.degraded) saveNotes(db, sessionId, notes, now().toISOString());
     // Keep a good summary rather than replacing it with another fallback.
     if (!(summary.degraded && session.summary)) saveSummary(db, sessionId, summary, now().toISOString());
   } finally {
@@ -311,6 +314,7 @@ export function exportLearningData(db: Db) {
   return {
     exportedAt: new Date().toISOString(),
     settings: getSettings(db),
+    teacherNotes: listNotes(db),
     sessions: listSessions(db).map(({ session }) => ({
       ...sessionView(db, session.id),
       feedback: listFeedback(db, session.id).map((f) => ({

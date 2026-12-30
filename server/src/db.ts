@@ -114,6 +114,15 @@ export const migrations: string[] = [
   -- What the live classroom shows for a section (task, translation, phrases, matching), JSON.
   ALTER TABLE sections ADD COLUMN study TEXT;
   `,
+  `
+  -- Small facts the student told the live teacher, for the next classes.
+  CREATE TABLE student_notes (
+    id         TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    text       TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  `,
 ];
 
 export function openDatabase(file: string): Db {

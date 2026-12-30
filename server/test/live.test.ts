@@ -218,6 +218,54 @@ describe("live class", () => {
   });
 });
 
+describe("the teacher's memory", () => {
+  const finish = async (id: string, notes: string[]) => {
+    llm.reply(JSON.stringify({ overviewZh: "好。", naturalExpressions: [], nextSteps: [], notes }));
+    await request(app).post(`/api/sessions/${id}/finish`).expect(200);
+  };
+  const prompt = async (id: string) => {
+    await request(app).post(`/api/sessions/${id}/live/connect`).expect(200);
+    return live.setups.at(-1)!.systemInstruction;
+  };
+  const notes = async () => (await request(app).get("/api/notes").expect(200)).body.notes as { id: string; text: string }[];
+
+  it("knows nothing in the first class, then brings up what was said and got wrong before", async () => {
+    const first = await open();
+    expect(await prompt(first.id)).toContain("Do not pretend to remember");
+    await say(first.id, "a", { student: "I will go to Okinawa next month.", corrections: [{ original: "I will go Okinawa", better: "I will go to Okinawa" }] });
+    await finish(first.id, ["He plans to go to Okinawa next month."]);
+
+    const second = await open();
+    const text = await prompt(second.id);
+    expect(text).toContain("He plans to go to Okinawa next month.");
+    expect(text).toContain('"I will go Okinawa" -> "I will go to Okinawa"');
+    expect(text).toContain("You are Zoe");
+  });
+
+  it("keeps one note per fact, in its newest wording", async () => {
+    const first = await open();
+    await say(first.id, "a");
+    await finish(first.id, ["He plans to visit Okinawa with his kids.", "He likes board games."]);
+    const second = await open();
+    await say(second.id, "b");
+    await finish(second.id, ["He plans to visit Okinawa with his kids in March."]);
+    expect(llm.requests.at(-1)!.messages[1]!.content).toContain("He likes board games.");
+    expect((await notes()).map((n) => n.text)).toEqual(["He plans to visit Okinawa with his kids in March.", "He likes board games."]);
+  });
+
+  it("forgets what the student removes, and everything with the records", async () => {
+    const { id } = await open();
+    await say(id, "a");
+    await finish(id, ["He likes tea.", "He has a cat."]);
+    const [one] = await notes();
+    await request(app).delete(`/api/notes/${one!.id}`).expect(204);
+    await request(app).delete(`/api/notes/${one!.id}`).expect(404);
+    expect(await notes()).toHaveLength(1);
+    await request(app).delete("/api/sessions?confirm=all").expect(200);
+    expect(await notes()).toEqual([]);
+  });
+});
+
 describe("hands-free fallback", () => {
   it("transcribes with the lesson's words as a hint, and corrects unreviewed speech", async () => {
     const { id } = await open("Short Talk");

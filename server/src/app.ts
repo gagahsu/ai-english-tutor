@@ -21,6 +21,7 @@ import { classPosition, connectLive, editSchema, editSpokenTurn, liveTurnSchema,
 import type { LiveProvider } from "./live/provider.js";
 import type { LlmProvider } from "./llm/provider.js";
 import { exportLearningData, finishSession, sessionList, sessionView, startSession, submitTurn } from "./sessions/engine.js";
+import { deleteNote, listNotes } from "./sessions/memory.js";
 import { deleteFeedback, deleteSessions, getSession } from "./sessions/repository.js";
 import { createSessionSchema, turnInputSchema } from "./sessions/types.js";
 import type { SttProvider } from "./stt/provider.js";
@@ -228,6 +229,16 @@ export function createApp({ db, llm, vision = null, live = null, stt = null, web
     // Guard against an accidental bare DELETE wiping everything.
     if (req.query.confirm !== "all") throw new AppError(400, "CONFIRM_REQUIRED", "刪除全部紀錄需要加上 confirm=all。");
     res.json({ deleted: deleteSessions(db) });
+  });
+
+  // What the live teacher remembers between classes; the student can see and remove every line.
+  app.get("/api/notes", (_req, res) => {
+    res.json({ notes: listNotes(db) });
+  });
+
+  app.delete("/api/notes/:id", (req, res) => {
+    if (!deleteNote(db, req.params.id)) throw new AppError(404, "NOTE_NOT_FOUND", "找不到這則筆記。");
+    res.status(204).end();
   });
 
   app.get("/api/export", (_req, res) => {

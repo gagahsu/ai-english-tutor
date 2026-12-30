@@ -5,6 +5,7 @@ import { questionPage } from "../lessons/pages.js";
 import { getLesson } from "../lessons/repository.js";
 import type { Lesson } from "../lessons/types.js";
 import { planTurn, questionSimilarity, sectionStart, teachableSections, type TurnPlan } from "../sessions/controller.js";
+import { memoryText } from "../sessions/memory.js";
 import { newCorrections } from "../sessions/engine.js";
 import { getSession, listFeedback, listTurns, saveLiveTurn, saveProgress, updateTranscript } from "../sessions/repository.js";
 import { PRONUNCIATION, type Progress, type Session } from "../sessions/types.js";
@@ -68,7 +69,7 @@ export async function classPosition(db: Db, sessionId: string) {
 export async function connectLive(db: Db, live: LiveProvider, sessionId: string) {
   const { session, lesson, plan } = activeClass(db, sessionId);
   const [token, captions] = await Promise.all([
-    live.createToken(liveSetup(lesson, session, plan, listTurns(db, sessionId))),
+    live.createToken(liveSetup(lesson, session, plan, listTurns(db, sessionId), memoryText(db, sessionId))),
     // Without captions the class still works, with the teacher's own, less faithful transcript.
     live.createCaptionToken().catch(() => null),
   ]);

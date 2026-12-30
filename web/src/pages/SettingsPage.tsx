@@ -89,13 +89,14 @@ export function SettingsPage() {
         <VoiceCheck rate={settings?.speechRate ?? 1} supported={tts.supported} />
       </section>
 
+      <TeacherNotes />
       <LearningData />
 
       <section className="privacy">
         <h2>隱私與資料傳輸</h2>
         <ul>
           <li>網站不會錄下或保存你的聲音，只保存文字回答與糾錯紀錄。</li>
-          <li>「即時對話」會把你的聲音和目前小節的教材傳給 Google Gemini；使用免費方案時，Google 可能用這些內容改進其產品。</li>
+          <li>「即時對話」會把你的聲音、這堂課的教材，以及老師記得的事傳給 Google Gemini；使用免費方案時，Google 可能用這些內容改進其產品。</li>
           <li>「備援語音」會把你說的每句話傳給 Groq 轉成文字。</li>
           <li>「一句一句來」的語音辨識由瀏覽器提供；Chrome 會傳到 Google、Edge 會傳到 Microsoft 的雲端辨識。</li>
           <li>你的文字回答與課程教材（含匯入的 PDF 文字）會傳給 Groq 產生老師回覆；若你設定了 Gemini 備援，Groq 額度用完時會改傳給 Google，而 Google 免費方案的內容可能被用來改進其產品。文字很少的圖片頁會把該頁畫面一併傳去讀出圖中文字。完整的 PDF 檔案只存在你的電腦。</li>
@@ -103,6 +104,51 @@ export function SettingsPage() {
         </ul>
       </section>
     </main>
+  );
+}
+
+/** What Zoe remembers from earlier classes; each line can be removed. */
+function TeacherNotes() {
+  const { api } = useDeps();
+  const [notes, setNotes] = useState<{ id: string; text: string; createdAt: string }[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.listNotes().then(setNotes, (err) => setError(err instanceof ApiError ? err.message : "無法載入。"));
+  }, [api]);
+
+  async function remove(id: string) {
+    setError(null);
+    try {
+      await api.deleteNote(id);
+      setNotes((all) => all && all.filter((n) => n.id !== id));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "刪除失敗。");
+    }
+  }
+
+  return (
+    <section className="data">
+      <h2>老師記得的事</h2>
+      <p>每堂課結束時，會從你說的話記下幾件小事，下次即時對話可以接著聊。記錯或不想讓她提的就刪掉。</p>
+      {notes?.length === 0 && <p className="hint">目前還沒有。上完一堂課並產生摘要後就會出現。</p>}
+      {!!notes?.length && (
+        <ul className="history">
+          {notes.map((n) => (
+            <li key={n.id}>
+              <span lang="en">{n.text}</span>
+              <button type="button" className="link" onClick={() => void remove(n.id)}>
+                刪掉
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -145,7 +191,7 @@ function LearningData() {
           </button>
         )}
       </div>
-      <p className="hint">這裡只刪除上課紀錄；要刪除教材請到課程列表。</p>
+      <p className="hint">這裡刪除上課紀錄和老師記得的事；要刪除教材請到課程列表。</p>
       {message && <p role="status">{message}</p>}
     </section>
   );
