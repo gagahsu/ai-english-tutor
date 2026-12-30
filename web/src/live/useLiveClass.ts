@@ -18,7 +18,7 @@ function pastExchanges(session: Session): SpokenExchange[] {
     const last = out.at(-1);
     if (t.role === "student") {
       const corrections = t.corrections.map((c) => ({ ...(c.type === "pronunciation" ? { kind: "pronunciation" as const } : {}), original: c.original, better: c.suggestion, ...(c.reasonZh ? { reasonZh: c.reasonZh } : {}) }));
-      out.push({ id: t.id, student: t.text, teacher: null, corrections, phrase: null });
+      out.push({ id: t.requestId ?? t.id, student: t.text, teacher: null, corrections, phrase: null });
     } else {
       const phrase = t.assistance ? { english: t.assistance.english, ...(t.assistance.zhExplanation ? { meaningZh: t.assistance.zhExplanation } : {}) } : null;
       if (last && last.student && !last.teacher) Object.assign(last, { teacher: t.text, phrase });
@@ -201,6 +201,16 @@ export function useLiveClass(lesson: Lesson, initial: Session, initialMode: Live
       setNotice(null);
       if (teacher.current) teacher.current.say(text);
       else setUnsent(text);
+    },
+    async editStudent(id: string, text: string): Promise<boolean> {
+      try {
+        await api.editSpoken(sessionId, id, text);
+      } catch (err) {
+        setNotice(messageOf(err, "沒有改成功，請再試一次。"));
+        return false;
+      }
+      setExchanges((all) => all.map((e) => (e.id === id ? { ...e, student: text } : e)));
+      return true;
     },
     goOn: () => teacher.current?.goOn(),
     async goTo(sectionId: string) {

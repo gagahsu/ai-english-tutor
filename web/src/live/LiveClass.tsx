@@ -296,7 +296,7 @@ function Talk({ c, handsFreeReady }: { c: LiveClassState; handsFreeReady: boolea
       )}
       <ol className="chat-log">
         {c.exchanges.map((e) => (
-          <Exchange key={e.id} e={e} />
+          <Exchange key={e.id} e={e} onEdit={c.editStudent} />
         ))}
       </ol>
       <div ref={end} className="log-end" />
@@ -304,14 +304,46 @@ function Talk({ c, handsFreeReady }: { c: LiveClassState; handsFreeReady: boolea
   );
 }
 
-function Exchange({ e }: { e: SpokenExchange }) {
+/** What the student said, as written down; a click lets them put it right. */
+function Spoken({ text, onSave }: { text: string; onSave: (text: string) => Promise<boolean> }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft === null) {
+    return (
+      <li className="msg student">
+        <p>{text}</p>
+        <button type="button" className="link" onClick={() => setDraft(text)}>
+          改字
+        </button>
+      </li>
+    );
+  }
+  return (
+    <li className="msg student editing">
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const value = draft.trim();
+          if (value && (value === text || (await onSave(value)))) setDraft(null);
+        }}
+      >
+        <textarea aria-label="你實際說的話" rows={2} autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} />
+        <div className="row">
+          <button type="submit" className="primary" disabled={!draft.trim()}>
+            存好
+          </button>
+          <button type="button" onClick={() => setDraft(null)}>
+            取消
+          </button>
+        </div>
+      </form>
+    </li>
+  );
+}
+
+function Exchange({ e, onEdit }: { e: SpokenExchange; onEdit: (id: string, text: string) => Promise<boolean> }) {
   return (
     <>
-      {e.student && (
-        <li className="msg student">
-          <p>{e.student}</p>
-        </li>
-      )}
+      {e.student && <Spoken text={e.student} onSave={(text) => onEdit(e.id, text)} />}
       {(e.corrections.length > 0 || e.phrase) && (
         <li className="card">
           {e.corrections.map((x, i) => (

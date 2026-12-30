@@ -29,7 +29,7 @@ export const LIVE_TOOLS: LiveTool[] = [
     name: "show_correction",
     description: "Shows a correction card on the student's screen. Call it each time you give a better version of something the student said.",
     parameters: object({
-      original: string("the student's words that need fixing"),
+      original: string("exactly the words the student said, mistakes included; never a cleaned-up or guessed version"),
       better: string("the full natural sentence they could say"),
       reason_zh: string("one short reason in Traditional Chinese (Taiwan)"),
     }),
@@ -177,6 +177,8 @@ After each answer:
 2. If something was wrong or unnatural, fix one to three small things: say the whole natural sentence once, and call show_correction. Skip this when the answer was fine.
 3. Accept a short answer. Never ask again for something the student has already answered; remember what they told you and use it later in the class.
 You hear the student through a microphone. If you cannot tell what a word was, ask; do not correct a guess.
+Take only what you really heard as their answer. Never fill in words from the handout or the answer key for them.
+Sounds such as "uh", "um", "er" or 「呃」 mean they are thinking. That is not an answer: do not praise it or move on. Say something like "Take your time", or give a small hint.
 
 Pronunciation and intonation:
 - Listen to the sound, not only the words. Help when a sound, a word's stress, a missing ending (-s, -ed, final consonants) or flat intonation made them hard to understand, or when the same problem comes back.
@@ -210,6 +212,5 @@ You are now at ${now}. Do not greet again and do not start anything over. Go on 
     : `This is the start of the class. Greet the student warmly in one sentence, then begin with ${now}.`
 }`,
     tools: LIVE_TOOLS,
-    vocabulary: [...new Set(sections.flatMap((s) => [...s.vocabulary.map((v) => v.term), ...(s.study?.phrases.map((p) => p.term) ?? [])]))],
   };
 }

@@ -2,6 +2,7 @@ import type { LiveServerMessage } from "@google/genai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type ClassPosition } from "../src/api";
 import type { AudioIO } from "../src/live/audio";
+import { isFiller } from "../src/live/captions";
 import { createGeminiTeacher, handsOver, joined, type LiveSocket } from "../src/live/gemini";
 import { createHandsFreeTeacher } from "../src/live/handsFree";
 import { downsample, fromBase64, toBase64, toPcm16, toWav } from "../src/live/pcm";
@@ -265,6 +266,107 @@ describe("Gemini teacher", () => {
       teacher.goOn();
       expect(notes()).toHaveLength(3);
     });
+  });
+
+  describe("captions", () => {
+    let caption: { socket: { [K in keyof LiveSocket]: ReturnType<typeof vi.fn> }; message(m: object): void; drop(reason?: string): void };
+    const write = (text: string) => caption.message({ serverContent: { inputTranscription: { text } } });
+    const talk = (ms: number, level = 0.2) => {
+      for (let t = 0; t < ms; t += 40) audio.mic(new Int16Array(640), level);
+    };
+    /** The captions connection opens first in `links`; the teacher's stays the latest. */
+    async function begin() {
+      api.connectLive.mockResolvedValue({ token: "t", model: "m", expiresAt: "", position: at(), captions: { token: "c", model: "x-transcribe" } });
+      const built = build();
+      await built.teacher.start();
+      await settle();
+      caption = links[0]!;
+      expect(links).toHaveLength(2);
+      speak("How is your wife?");
+      done();
+      audio.end();
+      await settle();
+      return built;
+    }
+    const saved = () => api.saveLiveTurn.mock.calls.map((c) => [c[1].student, c[1].teacher]).slice(1);
+
+    it("shows and saves the student's own words, not the teacher connection's version", async () => {
+      const { seen } = await begin();
+      talk(800);
+      expect(caption.socket.sendRealtimeInput).toHaveBeenCalledWith({ audio: expect.anything() });
+      talk(1_400, 0.001);
+      expect(caption.socket.sendRealtimeInput).toHaveBeenLastCalledWith({ audioStreamEnd: true });
+      hear("When my wife drinks, she usually laughs a lot.");
+      write("When my wife gets drunk, she usually laughs a lot, even when nothing is funny.");
+      speak("Ha, a happy drunk! What does she laugh about?");
+      done();
+      await settle();
+      expect(saved()).toEqual([["When my wife gets drunk, she usually laughs a lot, even when nothing is funny.", "Ha, a happy drunk! What does she laugh about?"]]);
+      expect([...seen.exchanges.values()].at(-1)!.student).toContain("gets drunk");
+    });
+
+    it("writes nothing when the student only made thinking sounds", async () => {
+      await begin();
+      talk(800);
+      write("Uh... uh, um.");
+      hear("Stop drinking more alcohol to avoid feeling worse.");
+      speak("Take your time.");
+      done();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(saved()).toEqual([[null, "Take your time."]]);
+    });
+
+    it("waits for a caption that comes after a quick reply", async () => {
+      const { seen } = await begin();
+      talk(800);
+      hear("Wrong words.");
+      speak("Nice! And then?");
+      done();
+      await settle();
+      expect(saved()).toEqual([]);
+      write("We stayed home.");
+      await settle();
+      expect(saved()).toEqual([["We stayed home.", "Nice! And then?"]]);
+      expect([...seen.exchanges.values()].at(-1)).toMatchObject({ student: "We stayed home.", teacher: "Nice! And then?" });
+    });
+
+    it("puts an interruption in the next exchange", async () => {
+      await begin();
+      speak("Let me tell you a long story about");
+      talk(800);
+      link().message({ serverContent: { interrupted: true } });
+      write("Wait, what does it mean?");
+      done();
+      speak("Sure! Which word?");
+      done();
+      await settle();
+      expect(saved()).toEqual([
+        [null, "Let me tell you a long story about"],
+        ["Wait, what does it mean?", "Sure! Which word?"],
+      ]);
+    });
+
+    it("falls back to the teacher connection's version when captions are gone or never worked", async () => {
+      await begin();
+      talk(800);
+      hear("I was busy.");
+      speak("I see. Why?");
+      done();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(saved()).toEqual([["I was busy.", "I see. Why?"]]);
+      caption.drop();
+      audio.end();
+      hear("Work.");
+      speak("Oh no. What happened?");
+      done();
+      await settle();
+      expect(saved().at(-1)).toEqual(["Work.", "Oh no. What happened?"]);
+    });
+  });
+
+  it("tells thinking sounds from words", () => {
+    for (const s of ["Uh...", "um, uh", "呃呃呃呃", "痾痾痾", "Hmm."]) expect(isFiller(s)).toBe(true);
+    for (const s of ["Uh, I think so.", "Umbrella", "Her", "我", "Ah, yes", "A"]) expect(isFiller(s)).toBe(false);
   });
 
   it("knows what hands the turn to the student", () => {

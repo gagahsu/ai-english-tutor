@@ -180,6 +180,8 @@ export interface LiveConnection {
   apiVersion?: string;
   baseUrl?: string;
   position: ClassPosition;
+  /** Token for the separate captions connection; null when it could not be made. */
+  captions?: { token: string; model: string; apiVersion?: string; baseUrl?: string } | null;
   /** Printed role-play lines: after one of these the teacher waits for the student's line. */
   script?: string[];
 }
@@ -269,6 +271,8 @@ export const api = {
   connectLive: (id: string) => request<LiveConnection>("POST", `/api/sessions/${encodeURIComponent(id)}/live/connect`),
   saveLiveTurn: (id: string, turn: LiveTurnInput) =>
     request<{ position: ClassPosition | null }>("POST", `/api/sessions/${encodeURIComponent(id)}/live/turns`, turn),
+  editSpoken: (id: string, requestId: string, text: string) =>
+    request<null>("PATCH", `/api/sessions/${encodeURIComponent(id)}/live/turns/${encodeURIComponent(requestId)}`, { text }),
   moveClass: (id: string, move: ClassMove) =>
     request<{ position: ClassPosition }>(
       "POST",

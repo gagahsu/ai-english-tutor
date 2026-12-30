@@ -295,3 +295,12 @@ function insertTeacherTurn(db: Db, sessionId: string, inReplyTo: string | null, 
 const nextSeq = (db: Db, sessionId: string) =>
   (db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM turns WHERE session_id = ?").get(sessionId) as { seq: number })
     .seq;
+
+/** Replaces the transcript of one of the student's turns with their own wording. */
+export function updateTranscript(db: Db, sessionId: string, requestId: string, text: string): boolean {
+  return (
+    db
+      .prepare("UPDATE turns SET transcript = ?, verified_by_student = 1 WHERE session_id = ? AND request_id = ? AND role = 'student'")
+      .run(text, sessionId, requestId).changes > 0
+  );
+}

@@ -17,7 +17,7 @@ import {
 import { sectionContentSchema } from "./lessons/types.js";
 import { toStudentLesson, toStudentLessonListItem } from "./lessons/views.js";
 import { gradeMatching, studyGuide, toStudyView } from "./lessons/study.js";
-import { classPosition, connectLive, liveTurnSchema, moveLive, progressSchema, recordLiveTurn } from "./live/engine.js";
+import { classPosition, connectLive, editSchema, editSpokenTurn, liveTurnSchema, moveLive, progressSchema, recordLiveTurn } from "./live/engine.js";
 import type { LiveProvider } from "./live/provider.js";
 import type { LlmProvider } from "./llm/provider.js";
 import { exportLearningData, finishSession, sessionList, sessionView, startSession, submitTurn } from "./sessions/engine.js";
@@ -182,6 +182,11 @@ export function createApp({ db, llm, vision = null, live = null, stt = null, web
 
   app.post("/api/sessions/:id/live/turns", async (req, res) => {
     res.json(await recordLiveTurn(db, req.params.id, liveTurnSchema.parse(req.body)));
+  });
+
+  app.patch("/api/sessions/:id/live/turns/:requestId", (req, res) => {
+    editSpokenTurn(db, req.params.id, req.params.requestId, editSchema.parse(req.body).text);
+    res.status(204).end();
   });
 
   app.post("/api/sessions/:id/live/progress", async (req, res) => {

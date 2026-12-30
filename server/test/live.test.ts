@@ -7,7 +7,7 @@ import { findPage } from "../src/lessons/pages.js";
 import { getLesson, updateSectionContent } from "../src/lessons/repository.js";
 import { checked, printedText } from "../src/lessons/study.js";
 import { askedQuestion } from "../src/live/engine.js";
-import { liveConfig } from "../src/live/gemini.js";
+import { captionConfig, liveConfig } from "../src/live/gemini.js";
 import { dialogue } from "../src/live/prompt.js";
 import type { LiveProvider, LiveSetup } from "../src/live/provider.js";
 import type { SttProvider, TranscribeRequest } from "../src/stt/provider.js";
@@ -21,6 +21,11 @@ class FakeLive implements LiveProvider {
     if (this.error) throw this.error;
     this.setups.push(setup);
     return { token: `auth_tokens/${this.setups.length}`, model: this.model, expiresAt: "2026-12-30T00:00:00Z" };
+  }
+  captionError: Error | null = null;
+  async createCaptionToken() {
+    if (this.captionError) throw this.captionError;
+    return { token: "auth_tokens/captions", model: "fake-transcribe", expiresAt: "2026-12-30T00:00:00Z" };
   }
 }
 class FakeStt implements SttProvider {
@@ -83,7 +88,6 @@ describe("live class", () => {
     expect(JSON.stringify(res.body)).not.toContain("SECRET-ANSWER");
     expect(live.setups[0]!.systemInstruction).toContain("SECRET-ANSWER");
     expect(live.setups[0]!.systemInstruction).toContain("start of the class");
-    expect(live.setups[0]!.vocabulary).toEqual(["abroad"]);
   });
 
   it("saves each exchange once, with corrections and phrases", async () => {
@@ -138,6 +142,27 @@ describe("live class", () => {
     expect(prompt).toContain('now at section 2 ("Short Talk"), question 1');
     expect(prompt).toContain("Do not greet again");
     expect(prompt).toContain("Never add disclaimers");
+  });
+
+  it("adds a captions connection, and goes on without one", async () => {
+    const { id } = await open();
+    const connect = () => request(app).post(`/api/sessions/${id}/live/connect`).expect(200);
+    expect((await connect()).body.captions).toMatchObject({ token: "auth_tokens/captions" });
+    live.captionError = liveRateLimited();
+    expect((await connect()).body).toMatchObject({ captions: null, token: "auth_tokens/2" });
+  });
+
+  it("lets the student put right what was written down, which then counts as reviewed", async () => {
+    const { id } = await open();
+    await say(id, "r1", { student: "When my wife drinks, she usually laughs a lot." });
+    const edit = (requestId: string, text: string) => request(app).patch(`/api/sessions/${id}/live/turns/${requestId}`).send({ text });
+    await edit("r1", "When my wife gets drunk, she laughs a lot.").expect(204);
+    await edit("nope", "x").expect(404);
+    await edit("r1", " ").expect(400);
+    expect((await request(app).get(`/api/sessions/${id}`)).body.turns[0]).toMatchObject({ text: "When my wife gets drunk, she laughs a lot.", verifiedByStudent: true });
+    llm.reply(JSON.stringify({ overviewZh: "好。", naturalExpressions: [], nextSteps: [] }));
+    await request(app).post(`/api/sessions/${id}/finish`).expect(200);
+    expect(llm.requests.at(-1)!.messages[1]!.content).toContain("Student: When my wife gets drunk");
   });
 
   it("follows the places the teacher marks, and only real ones", async () => {
@@ -277,8 +302,14 @@ describe("role-play script", () => {
   });
 });
 
+it("tells speech recognition nothing about the lesson", () => {
+  const config = liveConfig({ systemInstruction: "x", tools: [] }, "Kore");
+  expect(config.inputAudioTranscription).toEqual({});
+  expect(captionConfig).toEqual({ responseModalities: ["TEXT"], inputAudioTranscription: { languageCodes: [], mode: "VERBATIM" } });
+});
+
 it("remembers a long class, never waits for tools, and gives a learner time to think", () => {
-  const config = liveConfig({ systemInstruction: "x", tools: [{ name: "mark_progress", description: "d" }], vocabulary: [] }, "Kore");
+  const config = liveConfig({ systemInstruction: "x", tools: [{ name: "mark_progress", description: "d" }] }, "Kore");
   expect(Number(config.contextWindowCompression?.triggerTokens)).toBeGreaterThanOrEqual(40_000);
   expect(JSON.stringify(config.tools)).toContain('"behavior":"NON_BLOCKING"');
   expect(config.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs).toBeGreaterThanOrEqual(1_000);

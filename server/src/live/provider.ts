@@ -9,8 +9,6 @@ export interface LiveSetup {
   /** Teacher-only: holds the answer key, so it is locked into the token and never sent to the browser. */
   systemInstruction: string;
   tools: LiveTool[];
-  /** Words speech recognition should expect. */
-  vocabulary: string[];
 }
 
 export interface LiveToken {
@@ -29,4 +27,6 @@ export interface LiveToken {
 export interface LiveProvider {
   readonly model: string;
   createToken(setup: LiveSetup): Promise<LiveToken>;
+  /** For a second connection that only writes down the student's words and knows nothing of the lesson. */
+  createCaptionToken(): Promise<LiveToken>;
 }

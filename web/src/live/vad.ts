@@ -6,21 +6,22 @@ export interface VadOptions {
   startMs?: number;
   /** A pause this long ends the turn; learners stop to think mid-sentence. */
   silenceMs?: number;
+  /** Quietest level that can count as speech. */
+  minLevel?: number;
 }
 
-const MIN_LEVEL = 0.012;
 const OVER_NOISE = 3;
 /** The teacher's own voice may leak into the microphone, so interrupting her takes a clearer voice. */
 const WHILE_TEACHER_SPEAKS = 3;
 
-export function createVad({ startMs = 150, silenceMs = 1_300 }: VadOptions = {}) {
+export function createVad({ startMs = 150, silenceMs = 1_300, minLevel = 0.012 }: VadOptions = {}) {
   let noise = 0.004;
   let talking = false;
   let loud = 0;
   let quiet = 0;
   return {
     push(level: number, ms: number, teacherSpeaking = false): "start" | "end" | null {
-      const threshold = Math.max(MIN_LEVEL, noise * OVER_NOISE) * (teacherSpeaking && !talking ? WHILE_TEACHER_SPEAKS : 1);
+      const threshold = Math.max(minLevel, noise * OVER_NOISE) * (teacherSpeaking && !talking ? WHILE_TEACHER_SPEAKS : 1);
       if (level > threshold) {
         loud += ms;
         quiet = 0;

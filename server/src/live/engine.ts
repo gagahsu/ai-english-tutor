@@ -6,7 +6,7 @@ import { getLesson } from "../lessons/repository.js";
 import type { Lesson } from "../lessons/types.js";
 import { planTurn, questionSimilarity, sectionStart, teachableSections, type TurnPlan } from "../sessions/controller.js";
 import { newCorrections } from "../sessions/engine.js";
-import { getSession, listFeedback, listTurns, saveLiveTurn, saveProgress } from "../sessions/repository.js";
+import { getSession, listFeedback, listTurns, saveLiveTurn, saveProgress, updateTranscript } from "../sessions/repository.js";
 import { PRONUNCIATION, type Progress, type Session } from "../sessions/types.js";
 import { toProgressView } from "../sessions/views.js";
 import { liveSetup, scriptLines } from "./prompt.js";
@@ -67,8 +67,12 @@ export async function classPosition(db: Db, sessionId: string) {
 /** A token for this class. The class goes on from the saved turns, so this also reconnects. */
 export async function connectLive(db: Db, live: LiveProvider, sessionId: string) {
   const { session, lesson, plan } = activeClass(db, sessionId);
-  const token = await live.createToken(liveSetup(lesson, session, plan, listTurns(db, sessionId)));
-  return { ...token, position: await classPosition(db, sessionId), script: scriptLines(lesson) };
+  const [token, captions] = await Promise.all([
+    live.createToken(liveSetup(lesson, session, plan, listTurns(db, sessionId))),
+    // Without captions the class still works, with the teacher's own, less faithful transcript.
+    live.createCaptionToken().catch(() => null),
+  ]);
+  return { ...token, captions, position: await classPosition(db, sessionId), script: scriptLines(lesson) };
 }
 
 /** Saves what was said. Speech is never "verified": the student can drop misheard corrections after class. */
@@ -143,4 +147,11 @@ export async function moveLive(db: Db, sessionId: string, move: z.infer<typeof p
   if (move.action === "mark" && move.question < 1 && id === session.progress.sectionId) questionIndex = session.progress.questionIndex;
   saveProgress(db, sessionId, { ...start, questionIndex }, "active", null);
   return { position: await classPosition(db, sessionId) };
+}
+
+export const editSchema = z.object({ text: spoken.max(2_000) });
+
+/** The student fixes the written version of something they said; from then on it counts as reviewed. */
+export function editSpokenTurn(db: Db, sessionId: string, requestId: string, text: string): void {
+  if (!updateTranscript(db, sessionId, requestId, text)) throw new AppError(404, "TURN_NOT_FOUND", "這句話還沒存好，等老師回答完再改。");
 }

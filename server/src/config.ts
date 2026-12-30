@@ -17,6 +17,8 @@ export interface Config {
   /** Realtime voice; uses geminiApiKey. */
   geminiLiveModel: string;
   geminiLiveVoice: string;
+  /** Writes down the student's words during a live class. */
+  geminiCaptionModel: string;
   geminiLiveApiVersion: string | undefined;
   /** Replaces Google's address, for a proxy or a local test server. */
   geminiBaseUrl: string | undefined;
@@ -43,6 +45,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // Unlike the newer gemini-live-1, this one has no daily request limit on the free tier (2026-12).
     geminiLiveModel: env.GEMINI_LIVE_MODEL || "gemini-4-live",
     geminiLiveVoice: env.GEMINI_LIVE_VOICE || "Kore",
+    geminiCaptionModel: env.GEMINI_CAPTION_MODEL || "gemini-transcribe-live-1",
     geminiLiveApiVersion: env.GEMINI_LIVE_API_VERSION || undefined,
     geminiBaseUrl: env.GEMINI_BASE_URL || undefined,
   };

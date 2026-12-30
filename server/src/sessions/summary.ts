@@ -206,7 +206,7 @@ function summaryMessages(lesson: Lesson, session: Session, turns: TurnRecord[], 
     const label = LABEL[kinds.get(t.id) ?? "skip"];
     if (!label) return [];
     // Heard by speech recognition and not reviewed: an odd word may be a mishearing.
-    const heard = t.inputLanguage === CONVERSATION ? " [heard]" : "";
+    const heard = t.inputLanguage === CONVERSATION && !t.verifiedByStudent ? " [heard]" : "";
     return [`${label}${heard}: ${t.transcript}`];
   });
   // Keep the end of long sessions: the most recent practice matters most for next steps.

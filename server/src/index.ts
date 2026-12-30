@@ -22,7 +22,7 @@ const chain = (models: string[]) => {
 const llm = chain(groqModels);
 const vision = chain([groqVisionModel]);
 const live = geminiApiKey
-  ? createGeminiLive({ apiKey: geminiApiKey, model: config.geminiLiveModel, voice: config.geminiLiveVoice, baseUrl: config.geminiBaseUrl, apiVersion: config.geminiLiveApiVersion })
+  ? createGeminiLive({ apiKey: geminiApiKey, model: config.geminiLiveModel, voice: config.geminiLiveVoice, captionModel: config.geminiCaptionModel, baseUrl: config.geminiBaseUrl, apiVersion: config.geminiLiveApiVersion })
   : null;
 const stt = groqApiKey ? createGroqStt({ apiKey: groqApiKey }) : null;
 
