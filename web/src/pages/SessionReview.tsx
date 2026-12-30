@@ -28,6 +28,15 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
     }
   }
 
+  async function drop(correctionId: string) {
+    setError(null);
+    try {
+      setSession(await api.dropCorrection(sessionId, correctionId));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "刪除失敗。");
+    }
+  }
+
   async function remove() {
     setBusy(true);
     try {
@@ -62,7 +71,7 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
       )}
 
       {session.summary ? (
-        <SummaryView summary={session.summary} onRetry={summarize} retrying={busy} />
+        <SummaryView summary={session.summary} onRetry={summarize} retrying={busy} onDrop={(id) => void drop(id)} />
       ) : session.state === "active" ? (
         <p className="notice">
           這堂課還沒結束。<a href={lessonLink}>回到課程繼續上課</a>，或

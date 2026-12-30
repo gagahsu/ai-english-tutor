@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 P0-1 (data layer: PDF import and generation, SQLite, lesson API) and P0-2 (teaching engine: Groq/Gemini adapter, section extraction, teacher controller, sessions/turns, settings) are implemented in `server/`. P0-3 (voice UI: React frontend, STT/TTS, voice state machine, text fallback) is implemented in `web/`. P0-4 (after-class summary, resume, history, learning-data export/delete) is implemented on both sides. Next is P0-5: run acceptance tests AT-02 to AT-16 (AT-13 is retired) by hand in a real browser and fix what fails. The source of truth for requirements is `docs/SRS.md` (Traditional Chinese; v1.3 replaced Notion with PDFs and overrides older sections); `README.md` summarizes it. Project docs are written in Traditional Chinese (zh-TW), so keep new user-facing docs in that language unless asked otherwise.
 
+The live voice class (FR-20 to FR-23) is implemented with Gemini Live and a hands-free Groq fallback. It has been run against a local stand-in for Google's service, never against the real one: AT-17 to AT-21 still need a real key, a microphone and a person.
+
 ## Commands
 
 npm workspaces (Node 22). Run these from the repo root:
@@ -23,7 +25,7 @@ npx -w web vitest run test/classroom.test.tsx
 
 Voice features need a real browser and a person (Chrome or Edge on Windows). Headless Chrome has no English TTS voices and no speech recognition, so it exercises only the text fallbacks.
 
-Config comes from the repo-root `.env` (see `.env.example`): `GROQ_API_KEY`, and optionally `GROQ_MODELS`, `GROQ_VISION_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `PORT` and `DATABASE_PATH` (default `data/tutor.db`, gitignored). Without a key, PDFs can still be imported, sessions open with a fixed line, and turns and generation return `LLM_NOT_CONFIGURED`.
+Config comes from the repo-root `.env` (see `.env.example`): `GROQ_API_KEY`, `GEMINI_API_KEY` (live voice, and the LLM of last resort), and optionally `GROQ_MODELS`, `GROQ_VISION_MODEL`, `GEMINI_MODEL`, `GEMINI_LIVE_MODEL`, `GEMINI_LIVE_VOICE`, `GEMINI_LIVE_API_VERSION`, `GEMINI_BASE_URL`, `PORT` and `DATABASE_PATH` (default `data/tutor.db`, gitignored). Without a key, PDFs can still be imported, sessions open with a fixed line, and turns and generation return `LLM_NOT_CONFIGURED`.
 
 Groq's free plan (measured 2026-12-24) allows 100 requests a day and 8K tokens a minute **per model**, and `qwen/qwen3.8-27b` only 1K output tokens a minute. `GROQ_MODELS` is therefore a list tried in order (`withFallback`): when one model is limited, the next answers. Gemini is an opt-in last resort because its free tier may use the content to improve Google's products, and the handouts are private. Batch calls (extract, generate) set `rateLimitWaitMs` to sit out a per-minute limit; turns wait 5 s at most. In a Claude Code cloud container, run live LLM scripts with `NODE_USE_ENV_PROXY=1`, or Node's fetch bypasses the proxy that injects the key.
 
@@ -41,6 +43,15 @@ Groq's free plan (measured 2026-12-24) allows 100 requests a day and 8K tokens a
 - History and data: `GET /api/sessions?lessonId=` (newest first, with answer counts) feeds resume and review. `DELETE /api/sessions/:id`, `DELETE /api/sessions?confirm=all` and `GET /api/export` (a JSON download including deferred feedback) cover NFR-05. `DELETE /api/lessons/:id` deletes a lesson with its PDF and sessions.
 - `src/lessons/views.ts` holds the student-facing whitelist projections. `GET /api/lessons/:id/sections/:sectionId` is the deliberate exception: it is the full editing view for FR-02.
 
+### Live class (server)
+
+- `src/live/provider.ts` is the vendor-neutral `LiveProvider`; `src/live/gemini.ts` is the only server code that talks to Gemini Live. It mints a one-use ephemeral token with the model, system instruction and tools **locked inside**, so the answer key never reaches the browser. The browser then connects to Google directly.
+- `src/live/prompt.ts` builds the teacher for **one section**. Each section gets a new connection with only its own material plus a recap of the last saved turns. This keeps the context small (the free tier allows 65K input tokens a minute) and makes reconnecting the same as moving on.
+- `src/live/engine.ts` owns progress: the model asks for `next_question`/`next_section`, and `moveLive()` decides. `recordLiveTurn()` saves each exchange (idempotent by `requestId`) with `inputLanguage: "conversation"`, and returns a nudge once a question has had 4 answers.
+- `gemini-4-live` is the default because it has no daily limit on the free tier; `gemini-live-1` allows 20 requests a day (AI Studio, 2026-12-30).
+- `src/lessons/study.ts` writes the study guide (task, line-by-line translation, phrase cards, matching) once per section, on first use. Lines not found in the handout are dropped, and matching answers stay on the server. `src/lessons/pages.ts` finds the handout page of the current question.
+- `src/stt/groq.ts` is Whisper for the hands-free class; it goes through the normal turn engine with `conversation: true`, so unreviewed speech still gets corrections. The student can delete a misheard one (`DELETE /api/sessions/:id/corrections/:correctionId`).
+
 ## Web layout
 
 React 19 + Vite, with hash routes (`#/`, `#/lessons/:id`, `#/sessions/:id`, `#/settings`) and no router dependency.
@@ -50,6 +61,7 @@ React 19 + Vite, with hash routes (`#/`, `#/lessons/:id`, `#/sessions/:id`, `#/s
 - `src/classroom/useClassroom.ts` drives a lesson: it runs the one-time extraction, starts the session, and wires the machine to STT, TTS and the API. Submitted text is always reviewed (`verifiedByStudent: true`). "跟著說" records in en-US regardless of the toggle, and "跳過" sends `SKIP_REPEAT_TEXT`. `src/classroom/Classroom.tsx` is the SRS §9 layout: three columns on desktop, tabs plus a fixed control bar under 960px.
 - Resume and summary: the start card offers "繼續上課" for the newest unfinished session that has answers. Resuming (or starting) has the teacher re-read her last line. "結束課程" or a lesson that completes on its own calls finish. The automatic call lets the goodbye finish speaking and runs once per session, so a failure leaves a retry button instead of a loop. `src/pages/SessionReview.tsx` shows a past session's summary and transcript, with delete. The settings page has export and delete-all.
 - A PDF lesson shows the handout in an iframe beside the chat and jumps to the current section's page; the iframe is re-keyed per page because PDF viewers ignore a changed `#page`. Word meanings stay hidden until the student clicks. "再上一次" remounts the classroom; every lesson can be taken any number of times.
+- `src/live/` is the live class. `teacher.ts` is the interface both voice engines implement; `gemini.ts` (Gemini Live) and `handsFree.ts` (Groq + browser speech, with `vad.ts`) are plain functions without React, tested with fake audio and sockets in `test/live.test.ts`. `audio.ts` holds the microphone worklet and gapless playback, `useLiveClass.ts` the state, `LiveClass.tsx` the screen. In `gemini.ts` a section change, a renewal (`goAway`) or the end waits until the teacher's audio has finished playing, with an 8 s limit.
 - Lesson links pass through `safeUrl()` (http(s) only). React escapes all lesson text.
 - Effects must use block bodies. Current Chrome's `scrollIntoView` returns a Promise, which an expression-bodied effect hands to React as its cleanup function, crashing the page. `test/classroom.test.tsx` simulates this.
 

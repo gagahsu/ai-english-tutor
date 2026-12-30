@@ -1,5 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { api } from "./api";
+import { openAudio, type AudioIO } from "./live/audio";
+import { connectGemini, type ConnectLive } from "./live/gemini";
 import { createBrowserStt, type SttEngine } from "./voice/stt";
 import { createBrowserTts, type TtsEngine } from "./voice/tts";
 
@@ -8,12 +10,14 @@ export interface Deps {
   api: typeof api;
   stt: SttEngine;
   tts: TtsEngine;
+  openAudio?: () => Promise<AudioIO>;
+  connectLive?: ConnectLive;
 }
 
 const DepsContext = createContext<Deps | null>(null);
 
 export function DepsProvider({ deps, children }: { deps?: Deps; children: ReactNode }) {
-  const value = useMemo(() => deps ?? { api, stt: createBrowserStt(), tts: createBrowserTts() }, [deps]);
+  const value = useMemo(() => deps ?? { api, stt: createBrowserStt(), tts: createBrowserTts(), openAudio, connectLive: connectGemini }, [deps]);
   return <DepsContext.Provider value={value}>{children}</DepsContext.Provider>;
 }
 

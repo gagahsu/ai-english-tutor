@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "../db.js";
 import type { LessonMeta } from "./title.js";
-import type { Lesson, LessonSource, LessonSummary, Section, SectionContent, SectionKind, ExtractionStatus } from "./types.js";
+import type { Lesson, LessonSource, LessonSummary, Section, SectionContent, SectionKind, ExtractionStatus, StudyGuide } from "./types.js";
 
 interface LessonRowDb {
   id: string;
@@ -31,6 +31,7 @@ interface SectionRowDb {
   reference_answers: string;
   resources: string;
   extraction_status: string;
+  study: string | null;
   edited_by_user: number;
   stale: number;
 }
@@ -63,6 +64,7 @@ const toSection = (r: SectionRowDb): Section => ({
   referenceAnswers: JSON.parse(r.reference_answers),
   resources: JSON.parse(r.resources),
   extractionStatus: r.extraction_status as ExtractionStatus,
+  study: r.study ? JSON.parse(r.study) : null,
   editedByUser: r.edited_by_user === 1,
   stale: r.stale === 1,
 });
@@ -245,4 +247,8 @@ export function saveExtraction(db: Db, sectionId: string, sourceHash: string, co
         .prepare("UPDATE sections SET extraction_status = 'failed' WHERE id = ? AND source_hash = ?")
         .run(sectionId, sourceHash);
   return result.changes > 0;
+}
+
+export function saveStudy(db: Db, sectionId: string, study: StudyGuide): void {
+  db.prepare("UPDATE sections SET study = ? WHERE id = ?").run(JSON.stringify(study), sectionId);
 }

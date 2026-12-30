@@ -10,6 +10,8 @@ export const settingsSchema = z.object({
   studentLevel: z.enum(["A1", "A2", "B1", "B2", "C1", "C2"]),
   locale: z.enum(["zh-TW"]),
   sttLanguage: z.enum(["en-US", "zh-TW"]),
+  /** live: Gemini Live; hands-free: Groq speech recognition and browser speech; push-to-talk: one reviewed answer at a time. */
+  voiceMode: z.enum(["live", "hands-free", "push-to-talk"]),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 
@@ -22,6 +24,7 @@ export const DEFAULT_SETTINGS: Settings = {
   studentLevel: "A2",
   locale: "zh-TW",
   sttLanguage: "en-US",
+  voiceMode: "live",
 };
 
 export function getSettings(db: Db): Settings {

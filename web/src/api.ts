@@ -2,6 +2,8 @@
 
 export type SttLanguage = "en-US" | "zh-TW";
 
+export type VoiceMode = "live" | "hands-free" | "push-to-talk";
+
 export interface Settings {
   correctionMode: "balanced";
   speechRate: number;
@@ -9,6 +11,7 @@ export interface Settings {
   studentLevel: "A1" | "A2" | "B1" | "B2" | "C1" | "C2";
   locale: "zh-TW";
   sttLanguage: SttLanguage;
+  voiceMode?: VoiceMode;
 }
 
 export interface LessonSummary {
@@ -66,6 +69,7 @@ export interface Assistance {
 }
 
 export interface Correction {
+  id?: string;
   type: string;
   original: string;
   suggestion: string;
@@ -143,6 +147,57 @@ export interface Exchange {
   session: SessionProgress;
 }
 
+/** Where the class is, including the handout page of the current question. */
+export interface ClassPosition extends SessionProgress {
+  question: string | null;
+  questionCount: number;
+  page: number | null;
+}
+
+export interface LiveCorrection {
+  original: string;
+  better: string;
+  reasonZh?: string;
+}
+export interface LivePhrase {
+  english: string;
+  meaningZh?: string;
+}
+export interface LiveTurnInput {
+  requestId: string;
+  sectionId: string;
+  student: string | null;
+  teacher: string | null;
+  corrections: LiveCorrection[];
+  phrase: LivePhrase | null;
+}
+export interface LiveConnection {
+  token: string;
+  model: string;
+  expiresAt: string;
+  apiVersion?: string;
+  baseUrl?: string;
+  position: ClassPosition;
+}
+export type ClassMove = { action: "next_question" | "next_section" } | { action: "go_to"; sectionId: string };
+
+export interface StudyGuide {
+  taskZh: string;
+  lines: { en: string; zh: string }[];
+  phrases: { term: string; meaningZh: string; noteZh?: string; example: string; exampleZh: string }[];
+  matching: { items: string[]; options: { key: string; text: string }[] } | null;
+}
+export interface MatchResult {
+  results: { correct: boolean; answer: string }[];
+  score: number;
+  total: number;
+}
+
+export interface VoiceStatus {
+  live: { configured: boolean; model?: string };
+  handsFree: { configured: boolean };
+}
+
 export interface ServiceStatus {
   configured: boolean;
   ok?: boolean;
@@ -168,7 +223,7 @@ async function request<T>(method: string, path: string, body?: unknown, timeoutM
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": body instanceof Blob ? "application/pdf" : "application/json" },
+      headers: body === undefined ? undefined : { "Content-Type": body instanceof Blob ? body.type || "application/pdf" : "application/json" },
       body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
       signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
     });
@@ -204,6 +259,26 @@ export const api = {
   getSettings: () => request<Settings>("GET", "/api/settings"),
   updateSettings: (patch: Partial<Settings>) => request<Settings>("PUT", "/api/settings", patch),
   startSession: (lessonId: string, sectionId?: string) => request<Session>("POST", "/api/sessions", { lessonId, sectionId }),
+  startLiveSession: (lessonId: string, sectionId?: string) => request<Session>("POST", "/api/sessions", { lessonId, sectionId, live: true }),
+  voiceStatus: () => request<VoiceStatus>("GET", "/api/voice/status"),
+  classPosition: (id: string) => request<ClassPosition>("GET", `/api/sessions/${encodeURIComponent(id)}/position`),
+  connectLive: (id: string) => request<LiveConnection>("POST", `/api/sessions/${encodeURIComponent(id)}/live/connect`),
+  saveLiveTurn: (id: string, turn: LiveTurnInput) =>
+    request<{ nudge: string | null }>("POST", `/api/sessions/${encodeURIComponent(id)}/live/turns`, turn),
+  moveClass: (id: string, move: ClassMove) =>
+    request<{ position: ClassPosition; newSection: boolean; completed: boolean; teacher: string }>(
+      "POST",
+      `/api/sessions/${encodeURIComponent(id)}/live/progress`,
+      move,
+    ),
+  transcribe: (id: string, wav: Blob) =>
+    request<{ text: string }>("POST", `/api/sessions/${encodeURIComponent(id)}/transcribe`, wav, TURN_TIMEOUT_MS),
+  studyGuide: (lessonId: string, sectionId: string) =>
+    request<StudyGuide>("POST", `/api/lessons/${encodeURIComponent(lessonId)}/sections/${encodeURIComponent(sectionId)}/study`),
+  gradeMatching: (lessonId: string, sectionId: string, picks: (string | null)[]) =>
+    request<MatchResult>("POST", `/api/lessons/${encodeURIComponent(lessonId)}/sections/${encodeURIComponent(sectionId)}/match`, { picks }),
+  dropCorrection: (sessionId: string, correctionId: string) =>
+    request<Session>("DELETE", `/api/sessions/${encodeURIComponent(sessionId)}/corrections/${encodeURIComponent(correctionId)}`),
   getSession: (id: string) => request<Session>("GET", `/api/sessions/${encodeURIComponent(id)}`),
   listSessions: (lessonId?: string) =>
     request<{ sessions: SessionListItem[] }>("GET", `/api/sessions${lessonId ? `?lessonId=${encodeURIComponent(lessonId)}` : ""}`).then(
@@ -215,6 +290,6 @@ export const api = {
   deleteAllSessions: () => request<{ deleted: number }>("DELETE", "/api/sessions?confirm=all"),
   submitTurn: (
     sessionId: string,
-    turn: { requestId: string; text: string; inputLanguage: SttLanguage; verifiedByStudent: boolean },
+    turn: { requestId: string; text: string; inputLanguage: SttLanguage; verifiedByStudent: boolean; conversation?: boolean },
   ) => request<Exchange>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/turns`, turn, TURN_TIMEOUT_MS),
 };

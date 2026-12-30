@@ -14,6 +14,12 @@ export interface Config {
   /** Optional last resort when the Groq quota runs out. */
   geminiApiKey: string | undefined;
   geminiModel: string;
+  /** Realtime voice; uses geminiApiKey. */
+  geminiLiveModel: string;
+  geminiLiveVoice: string;
+  geminiLiveApiVersion: string | undefined;
+  /** Replaces Google's address, for a proxy or a local test server. */
+  geminiBaseUrl: string | undefined;
 }
 
 /** Loads the repo-root .env into process.env without overriding variables that are already set. */
@@ -34,5 +40,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     groqVisionModel: env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b",
     geminiApiKey: env.GEMINI_API_KEY || undefined,
     geminiModel: env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+    // Unlike the newer gemini-live-1, this one has no daily request limit on the free tier (2026-12).
+    geminiLiveModel: env.GEMINI_LIVE_MODEL || "gemini-4-live",
+    geminiLiveVoice: env.GEMINI_LIVE_VOICE || "Kore",
+    geminiLiveApiVersion: env.GEMINI_LIVE_API_VERSION || undefined,
+    geminiBaseUrl: env.GEMINI_BASE_URL || undefined,
   };
 }

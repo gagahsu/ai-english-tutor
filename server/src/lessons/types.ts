@@ -39,6 +39,14 @@ export type VocabularyItem = z.infer<typeof vocabularyItemSchema>;
 export type ReferenceAnswer = z.infer<typeof referenceAnswerSchema>;
 export type SectionContent = z.infer<typeof sectionContentSchema>;
 
+export interface StudyGuide {
+  taskZh: string;
+  lines: { en: string; zh: string }[];
+  phrases: { term: string; meaningZh: string; noteZh?: string; example: string; exampleZh: string }[];
+  /** `answers` holds one option key per item and never leaves the backend. */
+  matching: { items: string[]; options: { key: string; text: string }[]; answers: string[] } | null;
+}
+
 export interface Resource {
   kind: "pdf" | "file" | "image" | "video" | "audio" | "link";
   blockId: string;
@@ -60,6 +68,8 @@ export interface Section extends SectionContent {
   sourceHash: string;
   resources: Resource[];
   extractionStatus: ExtractionStatus;
+  /** Null until the live classroom first needs it. */
+  study: StudyGuide | null;
   editedByUser: boolean;
   stale: boolean;
 }

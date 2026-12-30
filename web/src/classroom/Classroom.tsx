@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { pdfUrl, type LessonSection, type StudentTurn, type TeacherTurn } from "../api";
+import { ApiError, type LessonSection, type Session, type StudentTurn, type TeacherTurn, type VoiceMode } from "../api";
 import { SummaryView } from "../components/SummaryView";
+import { useDeps } from "../deps";
+import { LiveClass } from "../live/LiveClass";
 import { safeUrl } from "../safeUrl";
 import { canListen, canSubmit, canType, type VoiceStatus } from "../voice/machine";
+import { HandoutView } from "./HandoutView";
 import { useClassroom, type Classroom as ClassroomState } from "./useClassroom";
 
 const STATUS_TEXT: Record<VoiceStatus, string> = {
@@ -33,6 +36,20 @@ export function Classroom({ lessonId }: { lessonId: string }) {
 function ClassroomRun({ lessonId, onAgain }: { lessonId: string; onAgain: () => void }) {
   const c = useClassroom(lessonId);
   const [tab, setTab] = useState<Tab>("chat");
+  const [live, setLive] = useState<{ mode: "live" | "hands-free"; session: Session } | null>(null);
+
+  if (live && c.lesson) {
+    return (
+      <LiveClass
+        lesson={c.lesson}
+        session={live.session}
+        mode={live.mode}
+        rate={c.rate}
+        handsFreeReady={!!c.voices?.handsFree.configured}
+        onAgain={onAgain}
+      />
+    );
+  }
 
   if (c.phase === "loading" || c.phase === "preparing" || !c.lesson) {
     return (
@@ -87,7 +104,7 @@ function ClassroomRun({ lessonId, onAgain }: { lessonId: string; onAgain: () => 
               {c.notice}
             </p>
           )}
-          {c.phase === "ready" || c.phase === "starting" ? <StartCard c={c} /> : <Conversation c={c} onAgain={onAgain} />}
+          {c.phase === "ready" || c.phase === "starting" ? <StartCard c={c} onLive={(mode, session) => setLive({ mode, session })} /> : <Conversation c={c} onAgain={onAgain} />}
         </section>
         <NotesPanel c={c} />
       </div>
@@ -108,7 +125,46 @@ function StatusBadge({ c }: { c: ClassroomState }) {
   );
 }
 
-function StartCard({ c }: { c: ClassroomState }) {
+const MODES: [VoiceMode, string, string][] = [
+  ["live", "即時對話", "像真人視訊課：直接開口說，隨時可以插話。使用 Gemini Live。"],
+  ["hands-free", "備援語音", "一樣不用按按鈕，但每句會停一下，老師的聲音較機械。使用 Groq。"],
+  ["push-to-talk", "一句一句來", "按下錄音才開始聽，確認辨識文字後再送出。"],
+];
+
+function StartCard({ c, onLive }: { c: ClassroomState; onLive: (mode: "live" | "hands-free", session: Session) => void }) {
+  const { api } = useDeps();
+  const ready: Record<VoiceMode, boolean> = {
+    live: !!c.voices?.live.configured,
+    "hands-free": !!c.voices?.handsFree.configured,
+    "push-to-talk": true,
+  };
+  const [chosen, setChosen] = useState<VoiceMode | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const preferred = chosen ?? c.settings?.voiceMode ?? "push-to-talk";
+  const mode = ready[preferred] ? preferred : (MODES.find(([m]) => ready[m])![0] as VoiceMode);
+  const busy = opening || c.phase === "starting";
+
+  function choose(next: VoiceMode) {
+    setChosen(next);
+    c.setVoiceMode(next);
+  }
+  async function open(load: () => Promise<Session>, talk: "live" | "hands-free") {
+    setOpening(true);
+    setError(null);
+    try {
+      onLive(talk, await load());
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "無法開始上課。");
+      setOpening(false);
+    }
+  }
+  const start = (id: string) =>
+    mode === "push-to-talk"
+      ? void c.start(id)
+      : void open(() => (mode === "live" ? api.startLiveSession(c.lesson!.id, id) : api.startSession(c.lesson!.id, id)), mode);
+  const resume = (id: string) => (mode === "push-to-talk" ? void c.resume(id) : void open(() => api.getSession(id), mode));
+
   const sections = c.lesson!.sections.filter((s) => s.kind !== "learning-materials");
   const [sectionId, setSectionId] = useState(sections.find((s) => s.kind === "warm-up")?.id ?? sections[0]?.id ?? "");
   // The most recent unfinished session with at least one answer can be continued (FR-10).
@@ -116,6 +172,28 @@ function StartCard({ c }: { c: ClassroomState }) {
   const past = c.history.filter((h) => h.state !== "active" || h.answers > 0);
   return (
     <div className="start-card">
+      {c.voices && (
+        <fieldset className="modes">
+          <legend>怎麼上課</legend>
+          {MODES.map(([m, label, about]) => (
+            <label key={m} data-disabled={!ready[m] || undefined}>
+              <input type="radio" name="voice-mode" value={m} checked={mode === m} disabled={!ready[m] || busy} onChange={() => choose(m)} />
+              <span>
+                <strong>{label}</strong>
+                <span className="hint">
+                  {about}
+                  {!ready[m] && ` 要先在 .env 設定 ${m === "live" ? "GEMINI_API_KEY" : "GROQ_API_KEY"}。`}
+                </span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
       {unfinished && (
         <div className="resume">
           <h2>繼續上次的課</h2>
@@ -123,13 +201,17 @@ function StartCard({ c }: { c: ClassroomState }) {
             {formatDate(unfinished.startedAt)}・已回答 {unfinished.answers} 次
             {unfinished.sectionTitle && <>・目前在「{unfinished.sectionTitle}」</>}
           </p>
-          <button type="button" className="primary" disabled={c.phase === "starting"} onClick={() => c.resume(unfinished.id)}>
-            {c.phase === "starting" ? "載入中…" : "繼續上課"}
+          <button type="button" className="primary" disabled={busy} onClick={() => resume(unfinished.id)}>
+            {busy ? "載入中…" : "繼續上課"}
           </button>
         </div>
       )}
       <h2>{unfinished ? "或重新開始" : "準備上課"}</h2>
-      <p>老師會看著教材，用英文帶你一題一題練習。播完老師的話後，按麥克風回答，確認辨識結果再送出；也可以直接打字。</p>
+      <p>
+        {mode === "push-to-talk"
+          ? "老師會看著教材，用英文帶你一題一題練習。播完老師的話後，按麥克風回答，確認辨識結果再送出；也可以直接打字。"
+          : "老師會先跟你聊聊近況，再一節一節帶你看講義。聽到老師說完就直接回答，不會說的地方講中文就好。建議戴耳機。"}
+      </p>
       <label>
         從哪個章節開始
         <select value={sectionId} onChange={(e) => setSectionId(e.target.value)}>
@@ -140,15 +222,15 @@ function StartCard({ c }: { c: ClassroomState }) {
           ))}
         </select>
       </label>
-      {!c.sttSupported && <p className="hint">這個瀏覽器不支援語音辨識，這堂課會用打字作答。</p>}
-      {!c.ttsSupported && <p className="hint">這個瀏覽器不支援語音朗讀，老師的話會以文字顯示。</p>}
+      {mode === "push-to-talk" && !c.sttSupported && <p className="hint">這個瀏覽器不支援語音辨識，這堂課會用打字作答。</p>}
+      {mode !== "live" && !c.ttsSupported && <p className="hint">這個瀏覽器不支援語音朗讀，老師的話會以文字顯示。</p>}
       <button
         type="button"
         className={unfinished ? undefined : "primary"}
-        disabled={c.phase === "starting" || !sectionId}
-        onClick={() => c.start(sectionId)}
+        disabled={busy || !sectionId}
+        onClick={() => start(sectionId)}
       >
-        {c.phase === "starting" ? "老師準備中…" : unfinished ? "開始新的一堂" : "開始上課"}
+        {busy ? "老師準備中…" : unfinished ? "開始新的一堂" : "開始上課"}
       </button>
       {past.length > 0 && (
         <>
@@ -390,35 +472,10 @@ function ControlBar({ c }: { c: ClassroomState }) {
 
 /** The PDF stays on screen during class and turns to the section being taught. */
 function HandoutPanel({ c }: { c: ClassroomState }) {
-  const { id, title, sections } = c.lesson!;
-  const target = sections.find((s) => s.id === c.session?.sectionId)?.page;
-  // Sections that are not in the PDF (small talk) keep the page that is open.
-  const [page, setPage] = useState(1);
-  useEffect(() => {
-    if (target) setPage(target);
-  }, [target]);
+  const lesson = c.lesson!;
   return (
     <section className="panel handout-panel" aria-label="講義">
-      <div className="handout-bar">
-        <label>
-          跳到
-          <select value={page} onChange={(e) => setPage(Number(e.target.value))}>
-            <option value={1}>封面</option>
-            {sections
-              .filter((s) => s.page && s.page > 1)
-              .map((s) => (
-                <option key={s.id} value={s.page!}>
-                  {s.title}
-                </option>
-              ))}
-          </select>
-        </label>
-        <a href={pdfUrl(id)} target="_blank" rel="noopener noreferrer">
-          在新分頁開啟
-        </a>
-      </div>
-      {/* PDF viewers ignore a changed #page, so each jump loads a new frame. */}
-      <iframe key={page} src={pdfUrl(id, page)} title={`${title} 講義`} />
+      <HandoutView lesson={lesson} target={lesson.sections.find((s) => s.id === c.session?.sectionId)?.page} />
     </section>
   );
 }
@@ -499,7 +556,7 @@ function NotesPanel({ c }: { c: ClassroomState }) {
         </>
       )}
       <p className="privacy">
-        隱私：不會錄下或保存你的聲音。語音辨識由瀏覽器處理（Chrome/Edge 可能傳到 Google 或 Microsoft 雲端）；你的文字回答與這堂課的教材會傳給 Groq 產生老師回覆（若你設定了 Gemini 備援，Groq 額度用完時會改傳給 Google）。
+        隱私：不會錄下或保存你的聲音。語音辨識由瀏覽器處理（Chrome/Edge 可能傳到 Google 或 Microsoft 雲端）；你的文字回答與這堂課的教材會傳給 Groq 產生老師回覆（若你設定了 Gemini 備援，Groq 額度用完時會改傳給 Google）。選「即時對話」時，聲音和目前小節的教材會傳給 Google Gemini。
       </p>
     </aside>
   );

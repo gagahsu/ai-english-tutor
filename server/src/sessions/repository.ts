@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "../db.js";
 import type { Settings } from "../settings.js";
+import { CONVERSATION } from "./types.js";
 import type {
+  Assistance,
   Correction,
   FeedbackRecord,
   Progress,
@@ -174,7 +176,7 @@ export interface NewStudentTurn {
 
 export function createSession(
   db: Db,
-  input: { lessonId: string; progress: Progress; settings: Settings; opening: NewTeacherTurn; now: string },
+  input: { lessonId: string; progress: Progress; settings: Settings; opening: NewTeacherTurn | null; now: string },
 ): string {
   const id = randomUUID();
   db.transaction(() => {
@@ -182,7 +184,7 @@ export function createSession(
       `INSERT INTO sessions (id, lesson_id, state, progress, settings_snapshot, started_at)
        VALUES (?, ?, 'active', ?, ?, ?)`,
     ).run(id, input.lessonId, JSON.stringify(input.progress), JSON.stringify(input.settings), input.now);
-    insertTeacherTurn(db, id, null, input.opening, input.now);
+    if (input.opening) insertTeacherTurn(db, id, null, input.opening, input.now);
   })();
   return id;
 }
@@ -200,30 +202,7 @@ export function saveExchange(
   },
 ): void {
   db.transaction(() => {
-    const studentId = randomUUID();
-    const s = input.student;
-    db.prepare(
-      `INSERT INTO turns (id, session_id, seq, role, section_id, request_id, input_language, transcript,
-                          verified_by_student, created_at)
-       VALUES (?, ?, ?, 'student', ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      studentId,
-      input.sessionId,
-      nextSeq(db, input.sessionId),
-      s.sectionId,
-      s.requestId,
-      s.inputLanguage,
-      s.transcript,
-      s.verifiedByStudent ? 1 : 0,
-      input.now,
-    );
-    const insertFeedback = db.prepare(
-      `INSERT INTO feedback (id, turn_id, type, original, suggestion, reason_zh, deferred)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const c of s.corrections) {
-      insertFeedback.run(randomUUID(), studentId, c.type, c.original, c.suggestion, c.reasonZh ?? null, c.deferred ? 1 : 0);
-    }
+    const studentId = insertStudentTurn(db, input.sessionId, input.student, input.now);
     insertTeacherTurn(db, input.sessionId, studentId, input.teacher, input.now);
     db.prepare("UPDATE sessions SET progress = ?, state = ?, ended_at = ? WHERE id = ?").run(
       JSON.stringify(input.progress),
@@ -234,11 +213,83 @@ export function saveExchange(
   })();
 }
 
-function insertTeacherTurn(db: Db, sessionId: string, inReplyTo: string | null, t: NewTeacherTurn, now: string): void {
+/** Saves one spoken exchange; either side may be missing. Returns false when it was saved before. */
+export function saveLiveTurn(
+  db: Db,
+  input: {
+    sessionId: string;
+    requestId: string;
+    sectionId: string;
+    student: string | null;
+    teacher: string | null;
+    corrections: (Correction & { deferred: boolean })[];
+    assistance: Assistance | undefined;
+    now: string;
+  },
+): boolean {
+  return db.transaction(() => {
+    const { sessionId, requestId, sectionId, now } = input;
+    if (db.prepare("SELECT 1 FROM turns WHERE session_id = ? AND request_id = ?").get(sessionId, requestId)) return false;
+    const studentId = input.student
+      ? insertStudentTurn(
+          db,
+          sessionId,
+          { sectionId, requestId, inputLanguage: CONVERSATION, transcript: input.student, verifiedByStudent: false, corrections: input.corrections },
+          now,
+        )
+      : null;
+    if (input.teacher) {
+      const meta: TeacherMeta = { intent: input.assistance ? "chinese_assistance" : null, nextAction: "follow_up", assistance: input.assistance };
+      insertTeacherTurn(db, sessionId, studentId, { sectionId, text: input.teacher, meta }, now, studentId ? null : requestId);
+    }
+    return true;
+  })();
+}
+
+export function saveProgress(db: Db, sessionId: string, progress: Progress, state: SessionState, endedAt: string | null): void {
+  db.prepare("UPDATE sessions SET progress = ?, state = ?, ended_at = ? WHERE id = ?").run(JSON.stringify(progress), state, endedAt, sessionId);
+}
+
+/** Removes a correction the student says was a mishearing, also from the finished summary. */
+export function deleteFeedback(db: Db, sessionId: string, feedbackId: string): boolean {
+  return db.transaction(() => {
+    const removed = db
+      .prepare("DELETE FROM feedback WHERE id = ? AND turn_id IN (SELECT id FROM turns WHERE session_id = ?)")
+      .run(feedbackId, sessionId).changes;
+    const summary = getSession(db, sessionId)?.summary;
+    if (removed && summary) {
+      const corrections = summary.corrections.filter((c) => c.id !== feedbackId);
+      db.prepare("UPDATE sessions SET summary = ? WHERE id = ?").run(
+        JSON.stringify({ ...summary, corrections, stats: { ...summary.stats, corrections: corrections.length } }),
+        sessionId,
+      );
+    }
+    return removed > 0;
+  })();
+}
+
+function insertStudentTurn(db: Db, sessionId: string, s: NewStudentTurn, now: string): string {
+  const id = randomUUID();
   db.prepare(
-    `INSERT INTO turns (id, session_id, seq, role, section_id, in_reply_to, teacher_text, meta, created_at)
-     VALUES (?, ?, ?, 'teacher', ?, ?, ?, ?, ?)`,
-  ).run(randomUUID(), sessionId, nextSeq(db, sessionId), t.sectionId, inReplyTo, t.text, JSON.stringify(t.meta), now);
+    `INSERT INTO turns (id, session_id, seq, role, section_id, request_id, input_language, transcript,
+                        verified_by_student, created_at)
+     VALUES (?, ?, ?, 'student', ?, ?, ?, ?, ?, ?)`,
+  ).run(id, sessionId, nextSeq(db, sessionId), s.sectionId, s.requestId, s.inputLanguage, s.transcript, s.verifiedByStudent ? 1 : 0, now);
+  const insertFeedback = db.prepare(
+    `INSERT INTO feedback (id, turn_id, type, original, suggestion, reason_zh, deferred)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  for (const c of s.corrections) {
+    insertFeedback.run(randomUUID(), id, c.type, c.original, c.suggestion, c.reasonZh ?? null, c.deferred ? 1 : 0);
+  }
+  return id;
+}
+
+function insertTeacherTurn(db: Db, sessionId: string, inReplyTo: string | null, t: NewTeacherTurn, now: string, requestId: string | null = null): void {
+  db.prepare(
+    `INSERT INTO turns (id, session_id, seq, role, section_id, request_id, in_reply_to, teacher_text, meta, created_at)
+     VALUES (?, ?, ?, 'teacher', ?, ?, ?, ?, ?, ?)`,
+  ).run(randomUUID(), sessionId, nextSeq(db, sessionId), t.sectionId, requestId, inReplyTo, t.text, JSON.stringify(t.meta), now);
 }
 
 const nextSeq = (db: Db, sessionId: string) =>

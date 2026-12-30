@@ -29,7 +29,7 @@ import {
   type NewTeacherTurn,
 } from "./repository.js";
 import { buildSummary } from "./summary.js";
-import { teacherOutputSchema, type TeacherOutput, type TurnInput } from "./types.js";
+import { CONVERSATION, teacherOutputSchema, type TeacherOutput, type TurnInput } from "./types.js";
 import { toProgressView, toSessionListItem, toSessionView, toTurnView } from "./views.js";
 
 const TURN_REQUEST = { maxTokens: 1_500, temperature: 0.5 };
@@ -37,7 +37,7 @@ const TURN_REQUEST = { maxTokens: 1_500, temperature: 0.5 };
 export async function startSession(
   db: Db,
   llm: LlmProvider | null,
-  input: { lessonId: string; sectionId?: string },
+  input: { lessonId: string; sectionId?: string; live?: boolean },
   now = () => new Date(),
 ) {
   const lesson = getLesson(db, input.lessonId);
@@ -50,7 +50,7 @@ export async function startSession(
   }
   const settings = getSettings(db);
   const plan = planTurn(lesson, progress)!;
-  const opening = await openingTurn(llm, lesson, plan, settings);
+  const opening = input.live ? null : await openingTurn(llm, lesson, plan, settings);
   const id = createSession(db, { lessonId: lesson.id, progress, settings, opening, now: now().toISOString() });
   return sessionView(db, id);
 }
@@ -114,7 +114,7 @@ export async function submitTurn(db: Db, llm: LlmProvider | null, sessionId: str
     const student: NewStudentTurn = {
       sectionId: plan.current.section.id,
       requestId: input.requestId,
-      inputLanguage: input.inputLanguage,
+      inputLanguage: input.conversation ? CONVERSATION : input.inputLanguage,
       transcript: input.text,
       verifiedByStudent: input.verifiedByStudent,
       corrections: [],
@@ -136,7 +136,7 @@ export async function submitTurn(db: Db, llm: LlmProvider | null, sessionId: str
           // Repeating the offered sentence in other correct words is not an error.
           (c) => !plan.pendingAssistance || normalized(c.suggestion) !== normalized(plan.pendingAssistance),
         ),
-        { verifiedByStudent: input.verifiedByStudent, intent: out.intent, nextAction: decision.nextAction },
+        { verifiedByStudent: input.verifiedByStudent || !!input.conversation, intent: out.intent, nextAction: decision.nextAction },
       );
       teacher = {
         sectionId: progress.sectionId ?? plan.current.section.id,

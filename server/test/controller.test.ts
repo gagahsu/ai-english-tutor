@@ -31,6 +31,7 @@ function section(position: number, kind: SectionKind, title: string, prompts: st
     referenceAnswers: [],
     resources: [],
     extractionStatus: prompts.length ? "done" : "pending",
+    study: null,
     editedByUser: false,
     stale,
   };

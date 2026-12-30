@@ -287,3 +287,15 @@ export function filterCorrections(
     return { ...c, deferred: !immediate };
   });
 }
+
+/** The first question of a section, or of the one after it; null when there is none. */
+export function sectionStart(lesson: Lesson, target: { id: string } | { after: string }): Progress | null {
+  const sections = teachableSections(lesson);
+  const index = sections.findIndex((s) => s.id === ("id" in target ? target.id : target.after));
+  const section = index < 0 ? undefined : sections["id" in target ? index : index + 1];
+  return section ? toProgress(step(section, 0)) : null;
+}
+
+/** What the live teacher hears when a section ends; the next one starts on a new connection. */
+export const announceSection = (title: string) =>
+  `This section is finished. Say one short sentence such as "Great, let's move on to ${title}." Then stop. Do not ask a question and do not start the next section yet.`;

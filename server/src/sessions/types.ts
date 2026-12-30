@@ -56,6 +56,8 @@ export const createSessionSchema = z.object({
   lessonId: z.string().min(1),
   /** Start at this section instead of the first teachable one. */
   sectionId: z.string().min(1).optional(),
+  /** A live class opens without a written first line: the voice model speaks first. */
+  live: z.boolean().default(false),
 });
 
 export const turnInputSchema = z.object({
@@ -65,8 +67,13 @@ export const turnInputSchema = z.object({
   inputLanguage: z.enum(["en-US", "zh-TW"]),
   /** False for STT text the student did not review; it is never graded (FR-05). */
   verifiedByStudent: z.boolean(),
+  /** Hands-free speech: not reviewed first, but still worth correcting; the student can drop mistakes after class. */
+  conversation: z.boolean().optional(),
 });
 export type TurnInput = z.infer<typeof turnInputSchema>;
+
+/** `inputLanguage` of turns spoken in a conversation, where nothing is reviewed before it is sent. */
+export const CONVERSATION = "conversation";
 
 export type SessionState = "active" | "completed" | "finished";
 
@@ -104,7 +111,8 @@ export interface SessionSummary {
   overviewZh: string;
   sectionsCovered: { id: string; title: string }[];
   stats: { answers: number; chineseHelp: number; corrections: number };
-  corrections: { type: string; original: string; suggestion: string; reasonZh: string | null }[];
+  /** `id` is the feedback row, so the student can remove a misheard one; absent in older summaries. */
+  corrections: { id?: string; type: string; original: string; suggestion: string; reasonZh: string | null }[];
   naturalExpressions: { original: string; better: string; noteZh?: string }[];
   /** English the teacher offered during Chinese help. */
   phrases: { english: string; zhExplanation?: string }[];

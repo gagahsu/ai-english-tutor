@@ -110,6 +110,10 @@ export const migrations: string[] = [
     data      BLOB NOT NULL
   );
   `,
+  `
+  -- What the live classroom shows for a section (task, translation, phrases, matching), JSON.
+  ALTER TABLE sections ADD COLUMN study TEXT;
+  `,
 ];
 
 export function openDatabase(file: string): Db {

@@ -1,7 +1,18 @@
 import type { SessionSummary } from "../api";
 
 /** After-class review (FR-11): summary, corrections, better phrasing, vocabulary, next steps. */
-export function SummaryView({ summary, onRetry, retrying }: { summary: SessionSummary; onRetry?: () => void; retrying?: boolean }) {
+export function SummaryView({
+  summary,
+  onRetry,
+  retrying,
+  onDrop,
+}: {
+  summary: SessionSummary;
+  onRetry?: () => void;
+  retrying?: boolean;
+  /** Removes a correction made from something the student did not say. */
+  onDrop?: (correctionId: string) => void;
+}) {
   return (
     <section className="summary" aria-label="課後摘要">
       <h2>課後摘要</h2>
@@ -35,6 +46,14 @@ export function SummaryView({ summary, onRetry, retrying }: { summary: SessionSu
                   {c.suggestion}
                 </span>
                 {c.reasonZh && <span className="why">（{c.reasonZh}）</span>}
+                {onDrop && c.id && (
+                  <>
+                    {" "}
+                    <button type="button" className="link" onClick={() => onDrop(c.id!)}>
+                      我沒這樣說，刪掉
+                    </button>
+                  </>
+                )}
               </li>
             ))}
           </ul>

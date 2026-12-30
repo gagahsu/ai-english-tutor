@@ -36,7 +36,7 @@ export function SettingsPage() {
         <section className="settings">
           <h2>教學設定</h2>
           <p>
-            糾錯方式：Balanced（只當場糾正影響溝通的錯，其他留到課後）
+            糾錯方式：即時對話會當場給你更自然的說法；其他模式只當場糾正影響溝通的錯，其他留到課後
             <br />
             老師語言：英文
           </p>
@@ -62,7 +62,15 @@ export function SettingsPage() {
             />
           </label>
           <label>
-            預設辨識語言
+            上課方式
+            <select value={settings.voiceMode ?? "push-to-talk"} onChange={(e) => save({ voiceMode: e.target.value as Settings["voiceMode"] })}>
+              <option value="live">即時對話（Gemini Live）</option>
+              <option value="hands-free">備援語音（Groq）</option>
+              <option value="push-to-talk">一句一句來</option>
+            </select>
+          </label>
+          <label>
+            「一句一句來」的辨識語言
             <select value={settings.sttLanguage} onChange={(e) => save({ sttLanguage: e.target.value as Settings["sttLanguage"] })}>
               <option value="en-US">English（en-US）</option>
               <option value="zh-TW">中文（zh-TW）</option>
@@ -87,7 +95,9 @@ export function SettingsPage() {
         <h2>隱私與資料傳輸</h2>
         <ul>
           <li>網站不會錄下或保存你的聲音，只保存文字回答與糾錯紀錄。</li>
-          <li>語音辨識由瀏覽器提供；Chrome 會傳到 Google、Edge 會傳到 Microsoft 的雲端辨識。</li>
+          <li>「即時對話」會把你的聲音和目前小節的教材傳給 Google Gemini；使用免費方案時，Google 可能用這些內容改進其產品。</li>
+          <li>「備援語音」會把你說的每句話傳給 Groq 轉成文字。</li>
+          <li>「一句一句來」的語音辨識由瀏覽器提供；Chrome 會傳到 Google、Edge 會傳到 Microsoft 的雲端辨識。</li>
           <li>你的文字回答與課程教材（含匯入的 PDF 文字）會傳給 Groq 產生老師回覆；若你設定了 Gemini 備援，Groq 額度用完時會改傳給 Google，而 Google 免費方案的內容可能被用來改進其產品。文字很少的圖片頁會把該頁畫面一併傳去讀出圖中文字。完整的 PDF 檔案只存在你的電腦。</li>
           <li>API 金鑰只存在伺服器，不會出現在瀏覽器。</li>
         </ul>

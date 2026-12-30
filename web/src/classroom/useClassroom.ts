@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { ApiError, type Lesson, type Session, type SessionListItem, type Settings, type SttLanguage, type TeacherTurn } from "../api";
+import { ApiError, type Lesson, type Session, type SessionListItem, type Settings, type SttLanguage, type TeacherTurn, type VoiceMode, type VoiceStatus } from "../api";
 import { useDeps } from "../deps";
 import { canListen, initialVoiceState, voiceReducer } from "../voice/machine";
 import type { SttRecording } from "../voice/stt";
@@ -31,6 +31,7 @@ export function useClassroom(lessonId: string) {
   const [lesson, setLesson] = useState<Lesson | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [history, setHistory] = useState<SessionListItem[]>([]);
+  const [voices, setVoices] = useState<VoiceStatus | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
@@ -55,16 +56,19 @@ export function useClassroom(lessonId: string) {
     let cancelled = false;
     (async () => {
       try {
-        const [loaded, loadedSettings, llm, past] = await Promise.all([
+        const [loaded, loadedSettings, llm, past, voiceStatus] = await Promise.all([
           api.getLesson(lessonId),
           api.getSettings(),
           api.llmStatus(),
           api.listSessions(lessonId).catch(() => []),
+          // Without it only the push-to-talk class is offered.
+          api.voiceStatus().catch(() => null),
         ]);
         if (cancelled) return;
         setSettings(loadedSettings);
         setLesson(loaded);
         setHistory(past);
+        setVoices(voiceStatus);
         const needsExtraction = loaded.sections.some((s) => s.extractionStatus === "pending" || s.extractionStatus === "failed");
         if (needsExtraction && llm.configured) {
           setPhase("preparing");
@@ -308,6 +312,7 @@ export function useClassroom(lessonId: string) {
     lesson,
     session,
     history,
+    voices,
     settings,
     notice,
     voice,
@@ -330,6 +335,7 @@ export function useClassroom(lessonId: string) {
     submit,
     skipRepeat: () => submit(SKIP_REPEAT_TEXT),
     setLanguage: (sttLanguage: SttLanguage) => updateSettings({ sttLanguage }),
+    setVoiceMode: (voiceMode: VoiceMode) => updateSettings({ voiceMode }),
     setRate: (speechRate: number) => updateSettings({ speechRate }),
   };
 }
