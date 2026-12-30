@@ -72,7 +72,7 @@ const NOT_ANSWERED =
 /** The teacher takes a pause for the end of an answer. While the student is thinking, she is not sent the silence. */
 const HOLD_AFTER_MS = 200;
 const HOLD_SOUNDS_MS = 6_000;
-const HOLD_UNFINISHED_MS = 3_000;
+const HOLD_UNFINISHED_MS = 5_000;
 const CHECK_SPEECH =
   "(On screen, not spoken: the student pressed \"check my pronunciation\". Think back to how their last answers sounded. Name the one or two sounds, stresses or endings that were most off, call show_pronunciation for each, and let them try. If you did not hear a problem, say so honestly and give them one sentence from the handout to read aloud, then judge that.)";
 /** Leaving an open question before this many answers is rushing. */

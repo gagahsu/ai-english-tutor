@@ -443,9 +443,9 @@ describe("Gemini teacher", () => {
     it("gives up waiting after a while, sooner after half a sentence", async () => {
       await begin();
       talk(800);
-      interim("We went to Costco and");
+      interim("I will ask the");
       const before = toTeacher();
-      talk(5_000, 0.001);
+      talk(7_000, 0.001);
       const sent = (toTeacher() - before) * 40;
       expect(sent).toBeGreaterThan(1_500);
       expect(sent).toBeLessThan(2_800);
