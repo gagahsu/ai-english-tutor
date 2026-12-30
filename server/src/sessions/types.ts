@@ -24,7 +24,7 @@ export const NEXT_ACTIONS = [
 export type NextAction = (typeof NEXT_ACTIONS)[number];
 
 const correctionSchema = z.object({
-  type: z.enum(["grammar", "vocabulary", "expression"]).catch("grammar"),
+  type: z.enum(["grammar", "vocabulary", "expression", "pronunciation"]).catch("grammar"),
   original: z.string().trim().min(1).max(500),
   suggestion: z.string().trim().min(1).max(500),
   reasonZh: z.string().trim().max(500).optional(),
@@ -74,6 +74,9 @@ export type TurnInput = z.infer<typeof turnInputSchema>;
 
 /** `inputLanguage` of turns spoken in a conversation, where nothing is reviewed before it is sent. */
 export const CONVERSATION = "conversation";
+
+/** Feedback on how a word sounded: `original` is the word, `suggestion` its KK symbols. */
+export const PRONUNCIATION = "pronunciation";
 
 export type SessionState = "active" | "completed" | "finished";
 

@@ -316,12 +316,20 @@ function Exchange({ e }: { e: SpokenExchange }) {
         <li className="card">
           {e.corrections.map((x, i) => (
             <div key={i}>
-              <p className="from" lang="en">
-                {x.original}
-              </p>
-              <p className="to" lang="en">
-                {x.better}
-              </p>
+              {x.kind === "pronunciation" ? (
+                <p className="say">
+                  <span className="hint">發音</span> <strong lang="en">{x.original}</strong> <span lang="en">[{x.better}]</span>
+                </p>
+              ) : (
+                <>
+                  <p className="from" lang="en">
+                    {x.original}
+                  </p>
+                  <p className="to" lang="en">
+                    {x.better}
+                  </p>
+                </>
+              )}
               {x.reasonZh && <p className="zh">{x.reasonZh}</p>}
             </div>
           ))}

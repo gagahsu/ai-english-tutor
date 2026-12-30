@@ -914,3 +914,6 @@ button.small {
     display: block;
   }
 }
+.card .say strong {
+  font-size: 1.1rem;
+}

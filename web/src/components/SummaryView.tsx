@@ -13,6 +13,8 @@ export function SummaryView({
   /** Removes a correction made from something the student did not say. */
   onDrop?: (correctionId: string) => void;
 }) {
+  const sounds = summary.corrections.filter((c) => c.type === "pronunciation");
+  const corrections = summary.corrections.filter((c) => c.type !== "pronunciation");
   return (
     <section className="summary" aria-label="課後摘要">
       <h2>課後摘要</h2>
@@ -32,11 +34,11 @@ export function SummaryView({
         </p>
       )}
 
-      {summary.corrections.length > 0 && (
+      {corrections.length > 0 && (
         <>
           <h3>文法與用字修正</h3>
           <ul className="summary-list">
-            {summary.corrections.map((c, i) => (
+            {corrections.map((c, i) => (
               <li key={i} className="correction">
                 <span className="from" lang="en">
                   {c.original}
@@ -51,6 +53,28 @@ export function SummaryView({
                     {" "}
                     <button type="button" className="link" onClick={() => onDrop(c.id!)}>
                       我沒這樣說，刪掉
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {sounds.length > 0 && (
+        <>
+          <h3>發音練習</h3>
+          <ul className="summary-list">
+            {sounds.map((c, i) => (
+              <li key={i}>
+                <strong lang="en">{c.original}</strong> <span lang="en">[{c.suggestion}]</span>
+                {c.reasonZh && <span className="zh"> {c.reasonZh}</span>}
+                {onDrop && c.id && (
+                  <>
+                    {" "}
+                    <button type="button" className="link" onClick={() => onDrop(c.id!)}>
+                      刪掉
                     </button>
                   </>
                 )}

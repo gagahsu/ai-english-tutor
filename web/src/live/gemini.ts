@@ -41,12 +41,12 @@ export interface GeminiTeacherOptions {
 }
 
 const SETUP_TIMEOUT_MS = 12_000;
-/** After a tool ends a section the teacher says one line; go on without it if it never comes. */
-const LAST_WORDS_MS = 8_000;
+/** The goodbye is said around the end_lesson call; close without it if it never comes. */
+const LAST_WORDS_MS = 5_000;
 const MAX_RECONNECTS = 3;
 const PANELS = new Set(["handout", "translation", "phrases", "matching"]);
 
-type After = "section" | "finish" | "renew";
+type After = "finish" | "renew";
 
 export function createGeminiTeacher({ api, sessionId, audio, connect, events }: GeminiTeacherOptions): LiveTeacher {
   let socket: LiveSocket | null = null;
@@ -62,8 +62,6 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
 
   let current = emptyExchange();
   let currentSection = "";
-  /** One answer moves the class one question at most, whatever the model asks for. */
-  let studentActed = false;
   let turnDone = true;
   let after: After | null = null;
   let lastWords: ReturnType<typeof setTimeout> | undefined;
@@ -90,16 +88,15 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       corrections: done.corrections,
       phrase: done.phrase,
     };
-    const at = epoch;
     saving = saving
       .then(() => api.saveLiveTurn(sessionId, turn).catch(() => api.saveLiveTurn(sessionId, turn)))
-      .then(({ nudge }) => {
-        if (nudge && at === epoch) send(nudge, false);
+      .then(({ position: found }) => {
+        if (found && !stopped) moveTo(found);
       })
       .catch(() => events.onNotice("剛才那段對話沒有存進紀錄；課可以繼續上。"));
   }
 
-  const send = (text: string, answer: boolean) => socket?.sendClientContent({ turns: [{ role: "user", parts: [{ text }] }], turnComplete: answer });
+  const send = (text: string) => socket?.sendClientContent({ turns: [{ role: "user", parts: [{ text }] }], turnComplete: true });
 
   async function open(resume: boolean) {
     const mine = ++epoch;
@@ -155,9 +152,8 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       clearTimeout(timer);
     }
     if (resume) return setState("listening");
-    studentActed = false;
     setState("thinking");
-    send("(The student is here and listening. Begin now.)", true);
+    send("(The student is here and listening. Begin now.)");
   }
 
   /** The connection dropped by itself: first resume where it was, then start afresh from the saved class. */
@@ -167,7 +163,6 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     epoch++;
     socket = null;
     audio.flush();
-    const nextSection = after === "section";
     commit();
     if (isQuota(reason)) return events.onFailed(closedMessage(reason));
     setState("reconnecting");
@@ -175,7 +170,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     while (reconnects < MAX_RECONNECTS) {
       const first = reconnects++ === 0;
       try {
-        await open(first && !nextSection && !!resumeHandle);
+        await open(first && !!resumeHandle);
         return;
       } catch (err) {
         failure = err;
@@ -198,7 +193,6 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
         setState("hearing");
       }
       if (c.inputTranscription?.text) {
-        studentActed = true;
         current.student = (current.student ?? "") + c.inputTranscription.text;
         if (!audio.playing) setState("hearing");
         show();
@@ -210,7 +204,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
         setState("speaking");
       }
       if (c.outputTranscription?.text) {
-        current.teacher = (current.teacher ?? "") + c.outputTranscription.text;
+        current.teacher = joined(current.teacher, c.outputTranscription.text);
         show();
       }
       if (c.turnComplete) {
@@ -232,13 +226,12 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   }
 
   function plan(next: After) {
-    // Ending the class or the section also replaces a connection that is about to expire.
+    // Ending the class comes before renewing a connection that is about to expire.
     if (!after || after === "renew") after = next;
     if (next === "renew") {
       if (turnDone && !audio.playing && state === "listening") proceed();
       return;
     }
-    turnDone = false;
     clearTimeout(lastWords);
     const mine = epoch;
     lastWords = setTimeout(() => {
@@ -253,8 +246,8 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     after = null;
     if (what === "finish") return finish();
     commit();
-    setState(what === "section" ? "connecting" : "reconnecting");
-    open(what === "renew" && !!resumeHandle).catch((err) => {
+    setState("reconnecting");
+    open(!!resumeHandle).catch((err) => {
       if (stopped) return;
       setState("reconnecting");
       void lost(err instanceof Error ? err.message : "");
@@ -284,17 +277,13 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
 
   async function answerTools(calls: FunctionCall[]) {
     const mine = epoch;
-    const functionResponses: FunctionResponse[] = [];
-    for (const call of calls) {
-      let response: Record<string, unknown>;
-      try {
-        response = { output: await runTool(call.name ?? "", call.args ?? {}) };
-      } catch (err) {
-        response = { error: err instanceof Error ? err.message : "failed" };
-      }
-      const silent = SILENT_TOOLS.has(call.name ?? "");
-      functionResponses.push({ id: call.id, name: call.name, response, ...(silent ? { scheduling: "SILENT" } : {}) } as FunctionResponse);
-    }
+    const functionResponses = await Promise.all(
+      calls.map(async (call) => {
+        // A failed card or marker is no reason to disturb the conversation.
+        const output = await runTool(call.name ?? "", call.args ?? {}).catch(() => "not shown");
+        return { id: call.id, name: call.name, response: { output }, scheduling: "SILENT" } as FunctionResponse;
+      }),
+    );
     if (mine === epoch) socket?.sendToolResponse({ functionResponses });
   }
 
@@ -305,6 +294,13 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
         const [original, better, reasonZh] = [text("original"), text("better"), text("reason_zh")];
         if (!original || !better) return "Nothing shown: original and better are both needed.";
         if (current.corrections.length < 5) current.corrections.push({ original, better, ...(reasonZh ? { reasonZh } : {}) });
+        show();
+        return "shown";
+      }
+      case "show_pronunciation": {
+        const [word, kk, tip] = [text("word"), text("kk").replace(/^[/[\s]+|[/\]\s]+$/g, ""), text("tip_zh")];
+        if (!word || !kk) return "Nothing shown: word and kk are both needed.";
+        if (current.corrections.length < 5) current.corrections.push({ kind: "pronunciation", original: word, better: kk, ...(tip ? { reasonZh: tip } : {}) });
         show();
         return "shown";
       }
@@ -319,20 +315,16 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
         if (!PANELS.has(text("panel"))) return "Unknown panel.";
         events.onPanel(text("panel") as Panel);
         return "shown";
-      case "next_question":
-      case "next_section": {
-        if (after === "section" || after === "finish") return "Already moving on. Say one short closing sentence and stop.";
-        if (!studentActed) return `The student has not answered yet. Current question: ${position?.question ?? "ask your own"}`;
-        studentActed = false;
-        const moved = await api.moveClass(sessionId, { action: name });
-        moveTo(moved.position);
-        if (moved.completed) plan("finish");
-        else if (moved.newSection) plan("section");
-        return moved.teacher;
+      case "mark_progress": {
+        const [section, question] = [Number(args.section), Number(args.question ?? 0)];
+        if (!Number.isInteger(section) || !Number.isInteger(question)) return "Unknown place.";
+        moveTo((await api.moveClass(sessionId, { action: "mark", section, question })).position);
+        return "ok";
       }
       case "end_lesson":
         plan("finish");
-        return "Say one warm goodbye sentence and stop.";
+        await api.moveClass(sessionId, { action: "end" });
+        return "ok";
       default:
         return "Unknown tool.";
     }
@@ -370,32 +362,32 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       if (!socket) return events.onUnsent(text);
       if (current.teacher) commit();
       audio.flush();
-      studentActed = true;
       current.student = current.student ? `${current.student} ${text}` : text;
       show();
       setState("thinking");
-      send(text, true);
+      send(text);
     },
     note(text) {
       if (!socket) return;
       if (current.teacher) commit();
       audio.flush();
-      studentActed = true;
       setState("thinking");
-      send(`(On screen, not spoken: ${text})`, true);
+      send(`(On screen, not spoken: ${text})`);
     },
     async goTo(sectionId) {
       audio.flush();
       commit();
-      setState("connecting");
-      const moved = await api.moveClass(sessionId, { action: "go_to", sectionId });
-      moveTo(moved.position);
-      await open(false);
+      const { position: next } = await api.moveClass(sessionId, { action: "go_to", sectionId });
+      moveTo(next);
+      setState("thinking");
+      send(`(On screen, not spoken: the student opened the section "${next.sectionTitle}". Go there now and start it.)`);
     },
   };
 }
 
-const SILENT_TOOLS = new Set(["show_correction", "show_phrase", "show_panel"]);
+/** Two stretches of speech in one turn arrive without a space between them. */
+export const joined = (before: string | null, next: string) => (before && /[.!?]$/.test(before) && /^\p{L}/u.test(next) ? `${before} ${next}` : (before ?? "") + next);
+
 const isQuota = (reason: string) => /quota|exhaust|rate limit|too many/i.test(reason);
 
 function closedMessage(reason: string): string {

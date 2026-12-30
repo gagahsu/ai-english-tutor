@@ -17,7 +17,7 @@ function pastExchanges(session: Session): SpokenExchange[] {
   for (const t of session.turns) {
     const last = out.at(-1);
     if (t.role === "student") {
-      const corrections = t.corrections.map((c) => ({ original: c.original, better: c.suggestion, ...(c.reasonZh ? { reasonZh: c.reasonZh } : {}) }));
+      const corrections = t.corrections.map((c) => ({ ...(c.type === "pronunciation" ? { kind: "pronunciation" as const } : {}), original: c.original, better: c.suggestion, ...(c.reasonZh ? { reasonZh: c.reasonZh } : {}) }));
       out.push({ id: t.id, student: t.text, teacher: null, corrections, phrase: null });
     } else {
       const phrase = t.assistance ? { english: t.assistance.english, ...(t.assistance.zhExplanation ? { meaningZh: t.assistance.zhExplanation } : {}) } : null;
@@ -89,13 +89,7 @@ export function useLiveClass(lesson: Lesson, initial: Session, initialMode: Live
           return at < 0 ? [...all, e] : all.with(at, e);
         }),
       ),
-      onPosition: guard((p) => {
-        setPosition((before) => {
-          // A new section opens on its own page.
-          if (before && before.sectionId !== p.sectionId) setPanel("handout");
-          return p;
-        });
-      }),
+      onPosition: guard(setPosition),
       onPanel: guard(setPanel),
       onLevel: guard(setLevel),
       onNotice: guard(setNotice),

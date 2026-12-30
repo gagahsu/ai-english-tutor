@@ -1,9 +1,8 @@
-/** One tool the live teacher can call; `wait` makes her wait for the result before she goes on. */
+/** One tool the live teacher can call. She never waits for a result. */
 export interface LiveTool {
   name: string;
   description: string;
   parameters?: Record<string, unknown>;
-  wait: boolean;
 }
 
 export interface LiveSetup {

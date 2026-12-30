@@ -6,7 +6,9 @@ import { liveRateLimited } from "../src/errors.js";
 import { findPage } from "../src/lessons/pages.js";
 import { getLesson, updateSectionContent } from "../src/lessons/repository.js";
 import { checked, printedText } from "../src/lessons/study.js";
+import { askedQuestion } from "../src/live/engine.js";
 import { liveConfig } from "../src/live/gemini.js";
+import { dialogue } from "../src/live/prompt.js";
 import type { LiveProvider, LiveSetup } from "../src/live/provider.js";
 import type { SttProvider, TranscribeRequest } from "../src/stt/provider.js";
 import { FakeLlm, seedLesson, teacherJson } from "./fixtures.js";
@@ -101,10 +103,19 @@ describe("live class", () => {
     expect(view.turns[0]).toMatchObject({ role: "student", inputLanguage: "conversation", verifiedByStudent: false });
     expect(view.turns[0].corrections).toEqual([expect.objectContaining({ suggestion: "I went to the park yesterday." })]);
     expect(view.turns[1].assistance).toEqual({ english: "It was crowded.", zhExplanation: "人很多" });
-    // The next connection picks the class up where it was.
-    await request(app).post(`/api/sessions/${id}/live/connect`).expect(200);
-    expect(live.setups[0]!.systemInstruction).toContain("Student: I go park yesterday.");
-    expect(live.setups[0]!.systemInstruction).toContain("Do not greet again");
+  });
+
+  it("keeps words to pronounce apart from corrected sentences, each once", async () => {
+    const { id } = await open();
+    const red = { kind: "pronunciation", original: "park", better: "pɑrk", reasonZh: "嘴巴張大，尾音捲舌" };
+    await say(id, "p1", { corrections: [{ original: "I go park yesterday.", better: "I went to the park yesterday." }, red] }).expect(200);
+    await say(id, "p2", { corrections: [red] }).expect(200);
+    llm.reply(JSON.stringify({ overviewZh: "好。", naturalExpressions: [], nextSteps: [] }));
+    const { summary } = (await request(app).post(`/api/sessions/${id}/finish`).expect(200)).body;
+    expect(summary.corrections.map((c: { type: string; original: string }) => [c.type, c.original])).toEqual([
+      ["expression", "I go park yesterday."],
+      ["pronunciation", "park"],
+    ]);
   });
 
   it("saves the teacher's opening line once although no student spoke", async () => {
@@ -115,25 +126,48 @@ describe("live class", () => {
     await say(id, "x", { student: null, teacher: null }).expect(400);
   });
 
-  it("nudges the teacher on when one question takes too long", async () => {
+  it("gives one teacher the whole class, and everything said so far when she reconnects", async () => {
     const { id } = await open();
-    for (const r of ["1", "2", "3"]) expect((await say(id, r)).body.nudge).toBeNull();
-    expect((await say(id, "4")).body.nudge).toContain("next_question");
-    expect((await move(id, { action: "next_question" })).body.position.questionIndex).toBe(1);
-    expect((await say(id, "5")).body.nudge).toBeNull();
+    for (let i = 0; i < 15; i++) await say(id, `r${i}`, { student: `Student line ${i}.`, teacher: `Teacher line ${i}.` });
+    await move(id, { action: "mark", section: 2, question: 1 });
+    await request(app).post(`/api/sessions/${id}/live/connect`).expect(200);
+    const prompt = live.setups[0]!.systemInstruction;
+    for (const title of ["Warm-up", "Short Talk", "Vocabulary", "Gramma"]) expect(prompt).toMatch(new RegExp(`=== Section \\d: "${title}"`));
+    expect(prompt).toContain("Student: Student line 0.");
+    expect(prompt.indexOf("line 0.")).toBeLessThan(prompt.indexOf("line 14."));
+    expect(prompt).toContain('now at section 2 ("Short Talk"), question 1');
+    expect(prompt).toContain("Do not greet again");
+    expect(prompt).toContain("Never add disclaimers");
   });
 
-  it("moves question by question, section by section, and ends the class", async () => {
+  it("follows the places the teacher marks, and only real ones", async () => {
     const { id } = await open();
-    expect((await move(id, { action: "next_question" })).body).toMatchObject({ newSection: false, completed: false, position: { question: "Any plans?" } });
-    const next = (await move(id, { action: "next_question" })).body;
-    expect(next).toMatchObject({ newSection: true, position: { sectionTitle: "Short Talk" } });
-    expect(next.teacher).toContain("move on to Short Talk");
-    expect((await move(id, { action: "next_section" })).body.position.sectionTitle).toBe("Vocabulary");
+    const mark = async (section: number, question: number) => (await move(id, { action: "mark", section, question }).expect(200)).body.position;
+    expect(await mark(1, 2)).toMatchObject({ sectionTitle: "Warm-up", question: "Any plans?" });
+    // Opening the section she is already in keeps the question.
+    expect(await mark(1, 0)).toMatchObject({ question: "Any plans?" });
+    expect(await mark(2, 0)).toMatchObject({ sectionTitle: "Short Talk", questionIndex: 0 });
+    expect(await mark(2, 99)).toMatchObject({ sectionTitle: "Short Talk", questionIndex: 0 });
+    await move(id, { action: "mark", section: 99, question: 1 }).expect(404);
     expect((await move(id, { action: "go_to", sectionId: section("Gramma").id })).body.position.sectionTitle).toBe("Gramma");
     await move(id, { action: "go_to", sectionId: "nope" }).expect(404);
-    expect((await move(id, { action: "next_section" })).body).toMatchObject({ completed: true, position: { state: "completed" } });
-    await move(id, { action: "next_question" }).expect(409);
+  });
+
+  it("notices a question the teacher forgot to mark", async () => {
+    const { id } = await open();
+    expect((await say(id, "a", { teacher: "Nice! So, do you have any plans?" })).body.position).toMatchObject({ questionIndex: 1 });
+    expect((await say(id, "b", { teacher: "Sounds fun! With whom?" })).body.position).toBeNull();
+    expect((await request(app).get(`/api/sessions/${id}`)).body.questionIndex).toBe(1);
+    const lesson = getLesson(db, lessonId)!;
+    expect(askedQuestion(lesson, { sectionId: section("Warm-up").id, questionIndex: 1, followUps: 0, pendingAssistance: null }, "How was your week?")).toBeNull();
+  });
+
+  it("completes the lesson after the last section, but keeps the place when the student leaves early", async () => {
+    const early = await open();
+    expect((await move(early.id, { action: "end" })).body.position).toMatchObject({ state: "active", sectionTitle: "Warm-up" });
+    const { id } = await open("Gramma");
+    expect((await move(id, { action: "end" })).body.position.state).toBe("completed");
+    await move(id, { action: "end" }).expect(409);
   });
 
   it("reports missing setup and quota with their own codes", async () => {
@@ -223,8 +257,23 @@ describe("handout page of a question", () => {
   });
 });
 
-it("keeps the Gemini context small and gives a learner time to think", () => {
-  const config = liveConfig({ systemInstruction: "x", tools: [{ name: "next_question", description: "d", wait: true }], vocabulary: [] }, "Kore");
-  expect(config.contextWindowCompression).toEqual({ triggerTokens: "16000", slidingWindow: { targetTokens: "8000" } });
+describe("role-play script", () => {
+  it("is read from the handout, with wrapped lines joined and nothing after it", () => {
+    expect(dialogue("Read together.\nEmma: Do you want to\nhave a drink?\nKen: I'm not sure.\nEmma: Oh really?\nKen: Yes!\nWhy does Ken get red?")).toEqual([
+      { speaker: "Emma", text: "Do you want to have a drink?" },
+      { speaker: "Ken", text: "I'm not sure." },
+      { speaker: "Emma", text: "Oh really?" },
+      { speaker: "Ken", text: "Yes!" },
+    ]);
+  });
+  it("is not mistaken for labels", () => {
+    expect(dialogue("Example: I am tired.\nNote: use it often.\nTip: say it aloud.\nAnswer: B.")).toEqual([]);
+  });
+});
+
+it("remembers a long class, never waits for tools, and gives a learner time to think", () => {
+  const config = liveConfig({ systemInstruction: "x", tools: [{ name: "mark_progress", description: "d" }], vocabulary: [] }, "Kore");
+  expect(Number(config.contextWindowCompression?.triggerTokens)).toBeGreaterThanOrEqual(40_000);
+  expect(JSON.stringify(config.tools)).toContain('"behavior":"NON_BLOCKING"');
   expect(config.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs).toBeGreaterThanOrEqual(1_000);
 });

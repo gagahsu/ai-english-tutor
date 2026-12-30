@@ -155,6 +155,8 @@ export interface ClassPosition extends SessionProgress {
 }
 
 export interface LiveCorrection {
+  /** For pronunciation, `original` is the word and `better` its KK symbols. */
+  kind?: "expression" | "pronunciation";
   original: string;
   better: string;
   reasonZh?: string;
@@ -179,7 +181,7 @@ export interface LiveConnection {
   baseUrl?: string;
   position: ClassPosition;
 }
-export type ClassMove = { action: "next_question" | "next_section" } | { action: "go_to"; sectionId: string };
+export type ClassMove = { action: "mark"; section: number; question: number } | { action: "go_to"; sectionId: string } | { action: "end" };
 
 export interface StudyGuide {
   taskZh: string;
@@ -264,9 +266,9 @@ export const api = {
   classPosition: (id: string) => request<ClassPosition>("GET", `/api/sessions/${encodeURIComponent(id)}/position`),
   connectLive: (id: string) => request<LiveConnection>("POST", `/api/sessions/${encodeURIComponent(id)}/live/connect`),
   saveLiveTurn: (id: string, turn: LiveTurnInput) =>
-    request<{ nudge: string | null }>("POST", `/api/sessions/${encodeURIComponent(id)}/live/turns`, turn),
+    request<{ position: ClassPosition | null }>("POST", `/api/sessions/${encodeURIComponent(id)}/live/turns`, turn),
   moveClass: (id: string, move: ClassMove) =>
-    request<{ position: ClassPosition; newSection: boolean; completed: boolean; teacher: string }>(
+    request<{ position: ClassPosition }>(
       "POST",
       `/api/sessions/${encodeURIComponent(id)}/live/progress`,
       move,

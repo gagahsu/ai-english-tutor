@@ -2,7 +2,7 @@ import type { LiveServerMessage } from "@google/genai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type ClassPosition } from "../src/api";
 import type { AudioIO } from "../src/live/audio";
-import { createGeminiTeacher, type LiveSocket } from "../src/live/gemini";
+import { createGeminiTeacher, joined, type LiveSocket } from "../src/live/gemini";
 import { createHandsFreeTeacher } from "../src/live/handsFree";
 import { downsample, fromBase64, toBase64, toPcm16, toWav } from "../src/live/pcm";
 import type { SpokenExchange, TeacherEvents, TeacherState } from "../src/live/teacher";
@@ -84,15 +84,14 @@ describe("Gemini teacher", () => {
   const hear = (text: string) => link().message({ serverContent: { inputTranscription: { text } } });
   const done = () => link().message({ serverContent: { turnComplete: true } });
   const tool = (name: string, args = {}) => link().message({ toolCall: { functionCalls: [{ id: "c1", name, args }] } });
-  const output = () => link().socket.sendToolResponse.mock.calls.at(-1)![0].functionResponses[0].response;
 
   beforeEach(() => {
     audio = new FakeAudio();
     links = [];
     api = {
       connectLive: vi.fn(async () => ({ token: "auth_tokens/x", model: "m", expiresAt: "", position: at() })),
-      saveLiveTurn: vi.fn(async () => ({ nudge: null })),
-      moveClass: vi.fn(async () => ({ position: at({ questionIndex: 1, question: "Any plans?" }), newSection: false, completed: false, teacher: "Next question (number 2): Any plans?" })),
+      saveLiveTurn: vi.fn(async (): Promise<{ position: ClassPosition | null }> => ({ position: null })),
+      moveClass: vi.fn(async () => ({ position: at({ questionIndex: 1, question: "Any plans?" }) })),
     };
   });
 
@@ -144,60 +143,80 @@ describe("Gemini teacher", () => {
     expect(api.saveLiveTurn.mock.calls.at(-1)![1].corrections).toHaveLength(1);
   });
 
-  it("lets one answer move the class one question at most", async () => {
-    const { teacher } = build();
-    await teacher.start();
-    tool("next_question");
-    await settle();
-    expect(api.moveClass).not.toHaveBeenCalled();
-    expect(output().output).toContain("has not answered");
-    hear("It was fine.");
-    tool("next_question");
-    await settle();
-    tool("next_question");
-    await settle();
-    expect(api.moveClass).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens a new connection for the next section once the teacher has finished her sentence", async () => {
+  it("shows how to say a word", async () => {
     const { teacher, seen } = build();
     await teacher.start();
-    hear("Good.");
-    api.moveClass.mockResolvedValueOnce({ position: at({ sectionId: "st", sectionTitle: "Short Talk" }), newSection: true, completed: false, teacher: "Say goodbye to this section" });
-    tool("next_question");
+    hear("I can run very fast");
+    tool("show_pronunciation", { word: "get red", kk: "/gɛt rɛd/", tip_zh: "red 的 r 要捲舌" });
     await settle();
-    speak("Great, let's move on.");
-    done();
-    await settle();
-    expect(links).toHaveLength(1);
-    api.connectLive.mockResolvedValueOnce({ token: "t2", model: "m", expiresAt: "", position: at({ sectionId: "st" }) });
-    audio.end();
-    await settle();
-    expect(links).toHaveLength(2);
-    expect(links[1]!.handle).toBeNull();
-    // Said during the old section, so filed there; saved before the new teacher is briefed.
-    expect(api.saveLiveTurn.mock.calls.at(-1)![1].sectionId).toBe("wu");
-    expect(api.saveLiveTurn.mock.invocationCallOrder.at(-1)!).toBeLessThan(api.connectLive.mock.invocationCallOrder.at(-1)!);
-    expect(seen.position?.sectionId).toBe("st");
+    expect([...seen.exchanges.values()].at(-1)!.corrections).toEqual([{ kind: "pronunciation", original: "get red", better: "gɛt rɛd", reasonZh: "red 的 r 要捲舌" }]);
   });
 
-  it("goes on even if the teacher says nothing after a section ends", async () => {
+  it("follows the class on screen in the background, on the same connection", async () => {
+    const { teacher, seen } = build();
+    await teacher.start();
+    hear("It was fine.");
+    speak("Great!");
+    tool("mark_progress", { section: 1, question: 2 });
+    await settle();
+    expect(api.moveClass).toHaveBeenCalledWith("s1", { action: "mark", section: 1, question: 2 });
+    expect(seen.position?.question).toBe("Any plans?");
+    expect(link().socket.sendToolResponse.mock.calls[0]![0].functionResponses[0]).toMatchObject({ scheduling: "SILENT", response: { output: "ok" } });
+    api.moveClass.mockResolvedValueOnce({ position: at({ sectionId: "st", sectionTitle: "Short Talk" }) });
+    tool("mark_progress", { section: 2, question: 0 });
+    done();
+    audio.end();
+    await settle();
+    expect(seen.position?.sectionTitle).toBe("Short Talk");
+    expect(links).toHaveLength(1);
+    expect(api.connectLive).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not trouble the teacher when a marker fails", async () => {
+    const { teacher, seen } = build();
+    await teacher.start();
+    api.moveClass.mockRejectedValueOnce(new ApiError("SECTION_NOT_FOUND", "找不到", 404));
+    tool("mark_progress", { section: 9, question: 1 });
+    await settle();
+    expect(link().socket.sendToolResponse.mock.calls[0]![0].functionResponses[0].response).toEqual({ output: "not shown" });
+    expect(seen.failed).toEqual([]);
+  });
+
+  it("tells the same teacher when the student opens another section", async () => {
     const { teacher } = build();
     await teacher.start();
-    hear("Good.");
-    api.moveClass.mockResolvedValueOnce({ position: at({ sectionId: "st" }), newSection: true, completed: false, teacher: "" });
-    tool("next_section");
-    await vi.advanceTimersByTimeAsync(9_000);
-    expect(links).toHaveLength(2);
+    speak("How was");
+    api.moveClass.mockResolvedValueOnce({ position: at({ sectionId: "st", sectionTitle: "Short Talk" }) });
+    await teacher.goTo("st");
+    expect(audio.playing).toBe(false);
+    expect(links).toHaveLength(1);
+    expect(link().socket.sendClientContent.mock.calls.at(-1)![0].turns[0].parts[0].text).toContain('"Short Talk"');
+  });
+
+  it("updates the screen when the server recognises the question", async () => {
+    const { teacher, seen } = build();
+    await teacher.start();
+    api.saveLiveTurn.mockResolvedValueOnce({ position: at({ questionIndex: 1, question: "Any plans?" }) });
+    speak("Any plans?");
+    done();
+    await settle();
+    expect(seen.position?.questionIndex).toBe(1);
+  });
+
+  it("puts a space between two stretches of speech", () => {
+    expect(joined("That is the end!", "You did well")).toBe("That is the end! You did well");
+    expect(joined("It costs 3.", "5 dollars")).toBe("It costs 3.5 dollars");
+    expect(joined(null, "Hi")).toBe("Hi");
+    expect(joined("wa", "ter")).toBe("water");
   });
 
   it("ends the class after the goodbye", async () => {
     const { teacher, seen } = build();
     await teacher.start();
     hear("Bye.");
+    speak("Goodbye!");
     tool("end_lesson");
     await settle();
-    speak("Goodbye!");
     done();
     expect(seen.finished).toBe(0);
     audio.end();
@@ -288,7 +307,7 @@ describe("hands-free teacher", () => {
         teacher: { text: "Nice! What did you do?", assistance: null },
         session: { state: "active" },
       })),
-      saveLiveTurn: vi.fn(async () => ({ nudge: null })),
+      saveLiveTurn: vi.fn(async (): Promise<{ position: ClassPosition | null }> => ({ position: null })),
       moveClass: vi.fn(async () => ({ position: at({ sectionId: "st", sectionTitle: "Short Talk", question: "Have you been abroad?" }) })),
     };
     const { seen, events } = recorder();

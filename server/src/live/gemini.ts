@@ -15,10 +15,11 @@ export interface GeminiLiveOptions {
 const TOKEN_MINUTES = 60;
 // An A2 learner pauses mid-sentence; the default (about 800 ms) would cut them off.
 const SILENCE_MS = 1_200;
-// The free tier allows 65K input tokens a minute and the whole context may count on every turn, so
-// keep it short. Each section also starts with a fresh context (see prompt.ts).
-const COMPRESS_AT = 16_000;
-const COMPRESS_TO = 8_000;
+// Compression deletes the oldest part of the conversation, so it should come late: audio takes 25
+// tokens a second, about 30 minutes to this limit. A real class peaked at 2.8K of the free tier's 65K
+// tokens a minute (AI Studio, 2026-12-30), so the context is not counted again on every turn.
+const COMPRESS_AT = 48_000;
+const COMPRESS_TO = 32_000;
 
 export function liveConfig(setup: LiveSetup, voice: string): LiveConnectConfig {
   return {
@@ -30,7 +31,7 @@ export function liveConfig(setup: LiveSetup, voice: string): LiveConnectConfig {
         functionDeclarations: setup.tools.map((t) => ({
           name: t.name,
           description: t.description,
-          behavior: t.wait ? Behavior.BLOCKING : Behavior.NON_BLOCKING,
+          behavior: Behavior.NON_BLOCKING,
           ...(t.parameters ? { parametersJsonSchema: t.parameters } : {}),
         })),
       },

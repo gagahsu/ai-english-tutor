@@ -180,8 +180,8 @@ export function createApp({ db, llm, vision = null, live = null, stt = null, web
     res.json(await connectLive(db, requireLive(), req.params.id));
   });
 
-  app.post("/api/sessions/:id/live/turns", (req, res) => {
-    res.json(recordLiveTurn(db, req.params.id, liveTurnSchema.parse(req.body)));
+  app.post("/api/sessions/:id/live/turns", async (req, res) => {
+    res.json(await recordLiveTurn(db, req.params.id, liveTurnSchema.parse(req.body)));
   });
 
   app.post("/api/sessions/:id/live/progress", async (req, res) => {

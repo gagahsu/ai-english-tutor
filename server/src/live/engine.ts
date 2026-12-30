@@ -4,16 +4,16 @@ import { AppError } from "../errors.js";
 import { questionPage } from "../lessons/pages.js";
 import { getLesson } from "../lessons/repository.js";
 import type { Lesson } from "../lessons/types.js";
-import { announceSection, decide, planTurn, sectionStart, type TurnPlan } from "../sessions/controller.js";
+import { planTurn, questionSimilarity, sectionStart, teachableSections, type TurnPlan } from "../sessions/controller.js";
 import { newCorrections } from "../sessions/engine.js";
 import { getSession, listFeedback, listTurns, saveLiveTurn, saveProgress } from "../sessions/repository.js";
-import type { Progress, Session } from "../sessions/types.js";
+import { PRONUNCIATION, type Progress, type Session } from "../sessions/types.js";
 import { toProgressView } from "../sessions/views.js";
 import { liveSetup } from "./prompt.js";
 import type { LiveProvider } from "./provider.js";
 
-/** Student answers on one question before the teacher is told to move on. */
-const NUDGE_AFTER = 4;
+/** Above this, the teacher's question is taken to be that lesson question. */
+const ASKED = 0.6;
 
 const spoken = z.string().trim().min(1).max(4_000);
 export const liveTurnSchema = z
@@ -24,7 +24,7 @@ export const liveTurnSchema = z
     student: spoken.nullable(),
     teacher: spoken.nullable(),
     corrections: z
-      .array(z.object({ original: spoken.max(500), better: spoken.max(500), reasonZh: z.string().trim().max(500).optional() }))
+      .array(z.object({ kind: z.enum(["expression", "pronunciation"]).default("expression"), original: spoken.max(500), better: spoken.max(500), reasonZh: z.string().trim().max(500).optional() }))
       .max(5)
       .default([]),
     phrase: z.object({ english: spoken.max(500), meaningZh: z.string().trim().max(500).optional() }).nullable().default(null),
@@ -33,9 +33,12 @@ export const liveTurnSchema = z
 export type LiveTurn = z.infer<typeof liveTurnSchema>;
 
 export const progressSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("next_question") }),
-  z.object({ action: z.literal("next_section") }),
+  /** The teacher opened a section (question 0) or asked one of its questions; both count from 1. */
+  z.object({ action: z.literal("mark"), section: z.number().int(), question: z.number().int() }),
+  /** The student picked a section on screen. */
   z.object({ action: z.literal("go_to"), sectionId: z.string().min(1) }),
+  /** The teacher said goodbye. */
+  z.object({ action: z.literal("end") }),
 ]);
 
 function activeClass(db: Db, sessionId: string): { session: Session; lesson: Lesson; plan: TurnPlan } {
@@ -61,7 +64,7 @@ export async function classPosition(db: Db, sessionId: string) {
   };
 }
 
-/** A token for the section being taught. The class goes on from the saved turns, so this also reconnects. */
+/** A token for this class. The class goes on from the saved turns, so this also reconnects. */
 export async function connectLive(db: Db, live: LiveProvider, sessionId: string) {
   const { session, lesson, plan } = activeClass(db, sessionId);
   const token = await live.createToken(liveSetup(lesson, session, plan, listTurns(db, sessionId)));
@@ -69,60 +72,75 @@ export async function connectLive(db: Db, live: LiveProvider, sessionId: string)
 }
 
 /** Saves what was said. Speech is never "verified": the student can drop misheard corrections after class. */
-export function recordLiveTurn(db: Db, sessionId: string, turn: LiveTurn, now = () => new Date()) {
+export async function recordLiveTurn(db: Db, sessionId: string, turn: LiveTurn, now = () => new Date()) {
   const session = getSession(db, sessionId);
   if (!session) throw new AppError(404, "SESSION_NOT_FOUND", "找不到這堂課的上課紀錄。");
   const lesson = getLesson(db, session.lessonId)!;
   if (!lesson.sections.some((s) => s.id === turn.sectionId)) throw new AppError(404, "SECTION_NOT_FOUND", "找不到這個章節。");
   const same = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-  const corrections = newCorrections(
-    turn.corrections.filter((c) => same(c.original) !== same(c.better)),
-    listFeedback(db, sessionId).map((f) => f.original),
-  );
-  const saved = saveLiveTurn(db, {
+  const recorded = listFeedback(db, sessionId);
+  const spokenWords = new Set(recorded.filter((f) => f.type === PRONUNCIATION).map((f) => same(f.original)));
+  const corrections = [
+    ...newCorrections(
+      turn.corrections.filter((c) => c.kind !== PRONUNCIATION && same(c.original) !== same(c.better)),
+      recorded.filter((f) => f.type !== PRONUNCIATION).map((f) => f.original),
+    ),
+    // A word to practise may well be part of a sentence that was corrected; list each word once.
+    ...turn.corrections.filter((c) => c.kind === PRONUNCIATION && !spokenWords.has(same(c.original))),
+  ];
+  saveLiveTurn(db, {
     sessionId,
     requestId: turn.requestId,
     sectionId: turn.sectionId,
     student: turn.student,
     teacher: turn.teacher,
-    corrections: corrections.map((c) => ({ type: "expression", original: c.original, suggestion: c.better, reasonZh: c.reasonZh, severity: "minor", deferred: false })),
+    corrections: corrections.map((c) => ({ type: c.kind, original: c.original, suggestion: c.better, reasonZh: c.reasonZh, severity: "minor", deferred: false })),
     assistance: turn.phrase ? { english: turn.phrase.english, ...(turn.phrase.meaningZh ? { zhExplanation: turn.phrase.meaningZh } : {}) } : undefined,
     now: now().toISOString(),
   });
-  // The server, not the model, keeps count of how long a question has taken (SRS §4.2).
-  const { progress } = session;
-  if (!saved || !turn.student || turn.phrase || session.state !== "active" || progress.sectionId !== turn.sectionId) return { nudge: null };
-  const followUps = progress.followUps + 1;
-  saveProgress(db, sessionId, { ...progress, followUps }, "active", null);
-  return {
-    nudge: followUps >= NUDGE_AFTER ? "(Class note, not from the student: this question has taken long enough. After the student's next answer, call next_question.)" : null,
-  };
+  // The model sometimes forgets to mark a question; what it asked tells where the class is.
+  const asked = session.state === "active" && turn.teacher ? askedQuestion(lesson, session.progress, turn.teacher) : null;
+  if (asked === null) return { position: null };
+  saveProgress(db, sessionId, { ...session.progress, questionIndex: asked, followUps: 0, pendingAssistance: null }, "active", null);
+  return { position: await classPosition(db, sessionId) };
 }
 
-/** Moves the class on. Only this function changes the position; the model just asks for it. */
+/** Index of a later question of the current section that the teacher just asked, if any. */
+export function askedQuestion(lesson: Lesson, progress: Progress, said: string): number | null {
+  const prompts = lesson.sections.find((s) => s.id === progress.sectionId)?.prompts ?? [];
+  const question = said
+    .split(/(?<=[.!?])\s*/)
+    .findLast((s) => s.trim().endsWith("?"));
+  if (!question) return null;
+  let best = { index: -1, score: Math.max(ASKED, questionSimilarity(question, prompts[progress.questionIndex] ?? "") + 0.01) };
+  prompts.forEach((p, index) => {
+    const score = index > progress.questionIndex ? questionSimilarity(question, p) : 0;
+    if (score >= best.score) best = { index, score };
+  });
+  return best.index < 0 ? null : best.index;
+}
+
+/**
+ * Records where the class is. In a live class the teacher leads, as in any conversation; the server
+ * only accepts places that exist, so the screen, the records and a new connection always agree.
+ */
 export async function moveLive(db: Db, sessionId: string, move: z.infer<typeof progressSchema>, now = () => new Date()) {
   const { session, lesson, plan } = activeClass(db, sessionId);
-  let progress: Progress | null;
-  if (move.action === "next_question") {
-    const decision = decide(plan, { intent: "answer", nextAction: "advance" });
-    progress = decision.lessonCompleted ? null : decision.progress;
-  } else {
-    progress = sectionStart(lesson, move.action === "go_to" ? { id: move.sectionId } : { after: plan.current.section.id });
-    if (!progress && move.action === "go_to") throw new AppError(404, "SECTION_NOT_FOUND", "找不到這個章節。");
+  const sections = teachableSections(lesson);
+  if (move.action === "end") {
+    // Leaving early keeps the place, so the class can be continued another day.
+    if (plan.current.section.id === sections.at(-1)?.id) {
+      saveProgress(db, sessionId, { sectionId: null, questionIndex: 0, followUps: 0, pendingAssistance: null }, "completed", now().toISOString());
+    }
+    return { position: await classPosition(db, sessionId) };
   }
-  saveProgress(
-    db,
-    sessionId,
-    progress ?? { sectionId: null, questionIndex: 0, followUps: 0, pendingAssistance: null },
-    progress ? "active" : "completed",
-    progress ? null : now().toISOString(),
-  );
-  const position = await classPosition(db, sessionId);
-  const newSection = !!progress && progress.sectionId !== session.progress.sectionId;
-  const teacher = !progress
-    ? "The lesson is over. Say one or two warm closing sentences, praise one specific thing the student did well, and say goodbye. Do not ask anything."
-    : newSection
-      ? announceSection(position.sectionTitle!)
-      : `Next question (number ${progress.questionIndex + 1}): ${position.question ?? "ask your own next question from the material"}`;
-  return { position, newSection, completed: !progress, teacher };
+  const id = move.action === "go_to" ? move.sectionId : sections[move.section - 1]?.id;
+  const start: Progress | null = id ? sectionStart(lesson, { id }) : null;
+  if (!start) throw new AppError(404, "SECTION_NOT_FOUND", "找不到這個章節。");
+  const count = sections.find((s) => s.id === id)!.prompts.length;
+  let questionIndex = move.action === "mark" ? Math.min(Math.max(move.question, 1), Math.max(count, 1)) - 1 : 0;
+  // "Opening" the section the class is already in must not take it back to the first question.
+  if (move.action === "mark" && move.question < 1 && id === session.progress.sectionId) questionIndex = session.progress.questionIndex;
+  saveProgress(db, sessionId, { ...start, questionIndex }, "active", null);
+  return { position: await classPosition(db, sessionId) };
 }
