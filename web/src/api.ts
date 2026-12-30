@@ -180,6 +180,8 @@ export interface LiveConnection {
   apiVersion?: string;
   baseUrl?: string;
   position: ClassPosition;
+  /** Printed role-play lines: after one of these the teacher waits for the student's line. */
+  script?: string[];
 }
 export type ClassMove = { action: "mark"; section: number; question: number } | { action: "go_to"; sectionId: string } | { action: "end" };
 

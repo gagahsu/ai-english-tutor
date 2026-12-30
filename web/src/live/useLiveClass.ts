@@ -202,6 +202,7 @@ export function useLiveClass(lesson: Lesson, initial: Session, initialMode: Live
       if (teacher.current) teacher.current.say(text);
       else setUnsent(text);
     },
+    goOn: () => teacher.current?.goOn(),
     async goTo(sectionId: string) {
       try {
         await teacher.current?.goTo(sectionId);

@@ -2,6 +2,7 @@ import type { FunctionCall, FunctionResponse, LiveServerMessage } from "@google/
 import { ApiError, type api as realApi, type ClassPosition, type LiveConnection } from "../api";
 import type { AudioIO } from "./audio";
 import { fromBase64, INPUT_RATE, toBase64 } from "./pcm";
+import { createVad } from "./vad";
 import { emptyExchange, type LiveTeacher, type Panel, type SpokenExchange, type TeacherEvents, type TeacherState } from "./teacher";
 
 /** The part of the SDK's session this uses, so tests can stand in for Google. */
@@ -44,6 +45,16 @@ const SETUP_TIMEOUT_MS = 12_000;
 /** The goodbye is said around the end_lesson call; close without it if it never comes. */
 const LAST_WORDS_MS = 5_000;
 const MAX_RECONNECTS = 3;
+/** She called a tool instead of going on: she is waiting for an answer that never comes. */
+const STALLED_MS = 400;
+/** She only made a comment; leave the student a moment to react to it. */
+const HANGING_MS = 5_000;
+/** Her audio has ended but the service never said that her turn has. */
+const SILENT_MS = 4_000;
+/** Do not keep pushing when the student has simply left the room. */
+const MAX_PUSHES = 2;
+const GO_ON =
+  "(Class note, not from the student: the student is waiting for you. Do not mention this note and do not repeat yourself. Go on with the next step now, and finish with one question or one thing to do. If the class is over, call end_lesson.)";
 const PANELS = new Set(["handout", "translation", "phrases", "matching"]);
 
 type After = "finish" | "renew";
@@ -64,6 +75,10 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   let currentSection = "";
   let turnDone = true;
   let after: After | null = null;
+  let usedTool = false;
+  let pushes = 0;
+  let push: ReturnType<typeof setTimeout> | undefined;
+  const voice = createVad();
   let lastWords: ReturnType<typeof setTimeout> | undefined;
   let saving: Promise<void> = Promise.resolve();
   let state: TeacherState = "connecting";
@@ -104,7 +119,9 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     socket = null;
     after = null;
     turnDone = true;
+    usedTool = false;
     clearTimeout(lastWords);
+    clearTimeout(push);
     if (!resume || !connection) {
       // The new teacher is told what was said, so save it first.
       await saving;
@@ -190,9 +207,12 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       if (c.interrupted) {
         audio.flush();
         commit();
+        usedTool = false;
+        studentTurn();
         setState("hearing");
       }
       if (c.inputTranscription?.text) {
+        studentTurn();
         current.student = (current.student ?? "") + c.inputTranscription.text;
         if (!audio.playing) setState("hearing");
         show();
@@ -200,6 +220,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       for (const part of c.modelTurn?.parts ?? []) {
         if (!part.inlineData?.data) continue;
         turnDone = false;
+        clearTimeout(push);
         audio.play(fromBase64(part.inlineData.data));
         setState("speaking");
       }
@@ -210,18 +231,70 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       if (c.turnComplete) {
         reconnects = 0;
         turnDone = true;
+        waitForStudentOrGoOn(current.teacher ?? "", !!current.student);
         if (current.teacher) commit();
         if (!audio.playing) quiet();
       }
     }
-    if (m.toolCall?.functionCalls?.length) void answerTools(m.toolCall.functionCalls);
+    if (m.toolCall?.functionCalls?.length) {
+      usedTool = true;
+      void answerTools(m.toolCall.functionCalls);
+    }
+  }
+
+  function studentTurn() {
+    pushes = 0;
+    pending = null;
+    clearTimeout(push);
+  }
+
+  /** What to do once her audio has finished playing; null while it is the student's turn. */
+  let pending: number | null = null;
+
+  /**
+   * A teacher's turn must leave the student something to do. The model sometimes stops after a
+   * comment, above all when it calls a tool and expects a result, so the class would hang.
+   */
+  function waitForStudentOrGoOn(said: string, answered: boolean) {
+    const tool = usedTool;
+    usedTool = false;
+    pending = null;
+    // Nothing said, nothing done: background noise she rightly ignored.
+    if (!said.trim() && !tool && !answered) return;
+    if (handsOver(said, connection?.script)) return;
+    pending = tool ? STALLED_MS : HANGING_MS;
+  }
+
+  function goOnSoon() {
+    if (pending === null || pushes >= MAX_PUSHES) return;
+    const [delay, mine] = [pending, epoch];
+    pending = null;
+    clearTimeout(push);
+    push = setTimeout(() => {
+      if (stopped || mine !== epoch || audio.playing || after === "finish") return;
+      pushes++;
+      setState("thinking");
+      send(GO_ON);
+    }, delay);
   }
 
   /** The teacher has nothing left to say: act on what is due, else it is the student's turn. */
   function quiet() {
     if (stopped) return;
-    if (!turnDone) return;
+    if (!turnDone) {
+      clearTimeout(push);
+      const mine = epoch;
+      push = setTimeout(() => {
+        if (stopped || mine !== epoch || turnDone || audio.playing) return;
+        turnDone = true;
+        waitForStudentOrGoOn(current.teacher ?? "", !!current.student);
+        if (current.teacher) commit();
+        quiet();
+      }, SILENT_MS);
+      return;
+    }
     if (after) return proceed();
+    goOnSoon();
     if (state === "speaking" || state === "thinking" || state === "connecting") setState("listening");
   }
 
@@ -264,6 +337,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     stopped = true;
     epoch++;
     clearTimeout(lastWords);
+    clearTimeout(push);
     socket?.close();
     socket = null;
     setState("stopped");
@@ -334,6 +408,8 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   audio.onMic((samples, level) => {
     const open = !muted && (interruptible || !audio.playing);
     events.onLevel(open ? level : 0);
+    // Heard here before the transcript arrives, so she does not start talking over the student.
+    if (voice.push(open ? level : 0, (samples.length / INPUT_RATE) * 1_000, audio.playing) === "start") studentTurn();
     if (open) socket?.sendRealtimeInput({ audio: { data: toBase64(samples), mimeType: `audio/pcm;rate=${INPUT_RATE}` } });
   });
 
@@ -362,6 +438,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       if (!socket) return events.onUnsent(text);
       if (current.teacher) commit();
       audio.flush();
+      studentTurn();
       current.student = current.student ? `${current.student} ${text}` : text;
       show();
       setState("thinking");
@@ -371,11 +448,19 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       if (!socket) return;
       if (current.teacher) commit();
       audio.flush();
+      studentTurn();
       setState("thinking");
       send(`(On screen, not spoken: ${text})`);
     },
+    goOn() {
+      if (!socket || audio.playing) return;
+      studentTurn();
+      setState("thinking");
+      send(GO_ON);
+    },
     async goTo(sectionId) {
       audio.flush();
+      studentTurn();
       commit();
       const { position: next } = await api.moveClass(sessionId, { action: "go_to", sectionId });
       moveTo(next);
@@ -383,6 +468,18 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       send(`(On screen, not spoken: the student opened the section "${next.sectionTitle}". Go there now and start it.)`);
     },
   };
+}
+
+const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** Whether the teacher's turn leaves the student something to do: a question, a request, or a role-play line. */
+export function handsOver(said: string, script: string[] = []): boolean {
+  if (/[?？]/.test(said)) return true;
+  const last = said.trim().split(/(?<=[.!。！])\s*/).filter(Boolean).slice(-2).join(" ");
+  if (/\b(your turn|go ahead|try|repeat|say it|say that|tell me|read|pick|choose|answer|after me|take your time|let me hear|i'?m listening)\b/i.test(last)) return true;
+  if (/換你|輪到你|試試|試著|跟著我|請你|說說看|唸唸看|念念看/.test(last)) return true;
+  const end = plain(said);
+  return script.some((line) => plain(line).length > 0 && end.endsWith(plain(line)));
 }
 
 /** Two stretches of speech in one turn arrive without a space between them. */

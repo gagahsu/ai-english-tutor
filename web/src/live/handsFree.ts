@@ -197,6 +197,11 @@ export function createHandsFreeTeacher({ api, sessionId, audio, tts, rate, event
     say: (text) => void answer(text),
     // The turn engine takes only the student's own words, so what happens on screen stays there.
     note() {},
+    goOn() {
+      if (busy || recording) return;
+      hush();
+      void announce(opening(position ?? ({ question: null } as ClassPosition), "Let's go on."), position?.sectionId ?? null);
+    },
     async goTo(sectionId) {
       hush();
       const moved = await api.moveClass(sessionId, { action: "go_to", sectionId });

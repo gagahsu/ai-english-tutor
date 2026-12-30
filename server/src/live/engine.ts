@@ -9,7 +9,7 @@ import { newCorrections } from "../sessions/engine.js";
 import { getSession, listFeedback, listTurns, saveLiveTurn, saveProgress } from "../sessions/repository.js";
 import { PRONUNCIATION, type Progress, type Session } from "../sessions/types.js";
 import { toProgressView } from "../sessions/views.js";
-import { liveSetup } from "./prompt.js";
+import { liveSetup, scriptLines } from "./prompt.js";
 import type { LiveProvider } from "./provider.js";
 
 /** Above this, the teacher's question is taken to be that lesson question. */
@@ -68,7 +68,7 @@ export async function classPosition(db: Db, sessionId: string) {
 export async function connectLive(db: Db, live: LiveProvider, sessionId: string) {
   const { session, lesson, plan } = activeClass(db, sessionId);
   const token = await live.createToken(liveSetup(lesson, session, plan, listTurns(db, sessionId)));
-  return { ...token, position: await classPosition(db, sessionId) };
+  return { ...token, position: await classPosition(db, sessionId), script: scriptLines(lesson) };
 }
 
 /** Saves what was said. Speech is never "verified": the student can drop misheard corrections after class. */

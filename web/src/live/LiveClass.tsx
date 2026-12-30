@@ -365,6 +365,9 @@ function MicBar({ c }: { c: LiveClassState }) {
           {c.muted ? "麥克風已關，按這裡打開" : "麥克風開著"}
         </button>
         <meter min={0} max={0.2} value={c.muted ? 0 : Math.min(0.2, c.level)} aria-label="麥克風音量" />
+        <button type="button" onClick={c.goOn} disabled={c.state !== "listening"}>
+          請老師繼續
+        </button>
         <label className="check">
           <input type="checkbox" checked={c.interruptible} onChange={c.toggleInterruptible} />
           老師說話時可以插話（請戴耳機）

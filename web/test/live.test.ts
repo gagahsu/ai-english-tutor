@@ -2,7 +2,7 @@ import type { LiveServerMessage } from "@google/genai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type ClassPosition } from "../src/api";
 import type { AudioIO } from "../src/live/audio";
-import { createGeminiTeacher, joined, type LiveSocket } from "../src/live/gemini";
+import { createGeminiTeacher, handsOver, joined, type LiveSocket } from "../src/live/gemini";
 import { createHandsFreeTeacher } from "../src/live/handsFree";
 import { downsample, fromBase64, toBase64, toPcm16, toWav } from "../src/live/pcm";
 import type { SpokenExchange, TeacherEvents, TeacherState } from "../src/live/teacher";
@@ -201,6 +201,76 @@ describe("Gemini teacher", () => {
     done();
     await settle();
     expect(seen.position?.questionIndex).toBe(1);
+  });
+
+  describe("when the teacher stops without giving the student anything to do", () => {
+    const notes = () => link().socket.sendClientContent.mock.calls.filter((c) => c[0].turns[0].parts[0].text.startsWith("(Class note"));
+
+    it("gets her going at once if she is waiting for a tool", async () => {
+      const { teacher } = build();
+      await teacher.start();
+      hear("I try not to go overboard when I drink.");
+      speak("That is a wonderful sentence and shows you really understand the phrase.");
+      tool("mark_progress", { section: 1, question: 2 });
+      done();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(notes()).toHaveLength(0); // still talking
+      audio.end();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(notes()).toHaveLength(1);
+    });
+
+    it("waits a little after a plain comment, and not at all if the student speaks", async () => {
+      const { teacher } = build();
+      await teacher.start();
+      speak("That is a nice idea.");
+      done();
+      audio.end();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(notes()).toHaveLength(0);
+      for (let i = 0; i < 10; i++) audio.mic(new Int16Array(640), 0.2); // before any transcript arrives
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(notes()).toHaveLength(0);
+    });
+
+    it("leaves the student alone after a question, a request or a role-play line", async () => {
+      api.connectLive.mockResolvedValue({ token: "t", model: "m", expiresAt: "", position: at(), script: ["That sounds uncomfortable."] });
+      const { teacher } = build();
+      await teacher.start();
+      for (const line of ["Do you like it?", "Now try it slowly.", "Oh. That sounds uncomfortable."]) {
+        speak(line);
+        tool("mark_progress", { section: 1, question: 1 });
+        done();
+        audio.end();
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      expect(notes()).toHaveLength(0);
+    });
+
+    it("recovers when the service never ends her turn, and gives up after two pushes", async () => {
+      const { teacher, seen } = build();
+      await teacher.start();
+      speak("Good job.");
+      audio.end();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(notes()).toHaveLength(1);
+      for (let i = 0; i < 4; i++) {
+        speak("Good job.");
+        done();
+        audio.end();
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      expect(notes()).toHaveLength(2);
+      expect(seen.states.at(-1)).toBe("listening");
+      teacher.goOn();
+      expect(notes()).toHaveLength(3);
+    });
+  });
+
+  it("knows what hands the turn to the student", () => {
+    expect(handsOver("Great! What about you?")).toBe(true);
+    expect(handsOver("你可以說 I was tired. 換你試試。")).toBe(true);
+    expect(handsOver("That is a wonderful sentence and shows you really understand the phrase.")).toBe(false);
   });
 
   it("puts a space between two stretches of speech", () => {

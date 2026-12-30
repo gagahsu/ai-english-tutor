@@ -257,6 +257,12 @@ describe("handout page of a question", () => {
   });
 });
 
+it("tells the browser the printed role-play lines, and nothing from the answer key", async () => {
+  db.prepare("UPDATE sections SET source_markdown = ? WHERE id = ?").run("Emma: A drink?\nKen: No.\nEmma: Why?\nKen: I get red.\n[Answer key]\nKen: SECRET.", section("Short Talk").id);
+  const { id } = await open();
+  expect((await request(app).post(`/api/sessions/${id}/live/connect`).expect(200)).body.script).toEqual(["A drink?", "No.", "Why?", "I get red."]);
+});
+
 describe("role-play script", () => {
   it("is read from the handout, with wrapped lines joined and nothing after it", () => {
     expect(dialogue("Read together.\nEmma: Do you want to\nhave a drink?\nKen: I'm not sure.\nEmma: Oh really?\nKen: Yes!\nWhy does Ken get red?")).toEqual([

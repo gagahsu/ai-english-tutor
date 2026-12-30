@@ -40,6 +40,8 @@ export interface LiveTeacher {
   say(text: string): void;
   /** Tells the teacher what the student did on screen. */
   note(text: string): void;
+  /** The student asks a teacher who went quiet to go on. */
+  goOn(): void;
   goTo(sectionId: string): Promise<void>;
 }
 
