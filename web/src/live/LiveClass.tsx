@@ -402,9 +402,14 @@ function MicBar({ c }: { c: LiveClassState }) {
           請老師繼續
         </button>
         {c.mode === "live" && (
-          <button type="button" onClick={c.checkSpeech} disabled={!usable}>
-            檢查我的發音
-          </button>
+          <>
+            <button type="button" onClick={c.hint} disabled={!usable}>
+              我卡住了，給提示
+            </button>
+            <button type="button" onClick={c.checkSpeech} disabled={!usable}>
+              檢查我的發音
+            </button>
+          </>
         )}
         <label className="check">
           <input type="checkbox" checked={c.interruptible} onChange={c.toggleInterruptible} />

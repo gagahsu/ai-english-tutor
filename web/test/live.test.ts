@@ -2,7 +2,7 @@ import type { LiveServerMessage } from "@google/genai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type ClassPosition } from "../src/api";
 import type { AudioIO } from "../src/live/audio";
-import { isFiller } from "../src/live/captions";
+import { isFiller, isThinking } from "../src/live/captions";
 import { createGeminiTeacher, handsOver, joined, type LiveSocket } from "../src/live/gemini";
 import { createHandsFreeTeacher } from "../src/live/handsFree";
 import { downsample, fromBase64, toBase64, toPcm16, toWav } from "../src/live/pcm";
@@ -423,6 +423,56 @@ describe("Gemini teacher", () => {
       expect(saved()).toEqual([[null, "Hm?"], ["Second answer.", "I see. And you?"]]);
     });
 
+    const toTeacher = () => link().socket.sendRealtimeInput.mock.calls.length;
+
+    it("does not hand her the silence while the student is looking for words", async () => {
+      await begin();
+      talk(800);
+      interim("Uh...");
+      const before = toTeacher();
+      talk(5_000, 0.001);
+      expect((toTeacher() - before) * 40).toBeLessThan(400);
+      // The student goes on: she hears it at once, and a finished sentence ends as usual.
+      talk(800);
+      interim("Uh... I went home.");
+      const after = toTeacher();
+      talk(2_000, 0.001);
+      expect((toTeacher() - after) * 40).toBeGreaterThanOrEqual(2_000);
+    });
+
+    it("gives up waiting after a while, sooner after half a sentence", async () => {
+      await begin();
+      talk(800);
+      interim("We went to Costco and");
+      const before = toTeacher();
+      talk(5_000, 0.001);
+      const sent = (toTeacher() - before) * 40;
+      expect(sent).toBeGreaterThan(1_500);
+      expect(sent).toBeLessThan(2_800);
+    });
+
+    it("sends her back when she skips a question that got only thinking sounds", async () => {
+      api.connectLive.mockResolvedValue({ token: "t", model: "m", expiresAt: "", position: at(), sections: ["wu"], captions: { token: "c", model: "x-transcribe" } });
+      const { teacher } = build();
+      await teacher.start();
+      await settle();
+      caption = links[0]!;
+      speak("How was your week?");
+      done();
+      audio.end();
+      talk(800);
+      write("Uh...");
+      hear("It was good.");
+      speak("Great! Any plans for this week?");
+      tool("mark_progress", { section: 1, question: 2 });
+      await settle();
+      done();
+      audio.end();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(api.moveClass).not.toHaveBeenCalled();
+      expect(link().socket.sendClientContent.mock.calls.at(-1)![0].turns[0].parts[0].text).toContain("has not answered yet");
+    });
+
     it("keeps speech while the captions reconnect", async () => {
       await begin();
       caption.drop();
@@ -457,6 +507,11 @@ describe("Gemini teacher", () => {
   it("tells thinking sounds from words", () => {
     for (const s of ["Uh...", "um, uh", "呃呃呃呃", "痾痾痾", "Hmm."]) expect(isFiller(s)).toBe(true);
     for (const s of ["Uh, I think so.", "Umbrella", "Her", "我", "Ah, yes", "A"]) expect(isFiller(s)).toBe(false);
+  });
+
+  it("hears when a sentence is not finished", () => {
+    for (const t of ["Um", "I went there because", "I like the", "We went to Costco and...", "I think, uh", "We went to"]) expect(isThinking(t)).toBe(true);
+    for (const t of ["", "I went home.", "Yes", "Yes, I am.", "It is what I like.", "My wife laughs a lot"]) expect(isThinking(t)).toBe(false);
   });
 
   it("knows what hands the turn to the student", () => {

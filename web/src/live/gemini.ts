@@ -1,7 +1,7 @@
 import type { FunctionCall, FunctionResponse, LiveServerMessage } from "@google/genai";
 import { ApiError, type api as realApi, type ClassPosition, type LiveConnection } from "../api";
 import type { AudioIO } from "./audio";
-import { createCaptions, type Captions } from "./captions";
+import { createCaptions, isFiller, isThinking, type Captions } from "./captions";
 import { fromBase64, INPUT_RATE, toBase64 } from "./pcm";
 import { checkCorrections, cleanSpeech, writtenCalls } from "./speech";
 import { createVad } from "./vad";
@@ -65,6 +65,14 @@ const GO_ON =
 const ROUGH_MS = 2_500;
 const NOT_OVER =
   "(Class note, not from the student: the class is not over, there are still sections to do and the student has not asked to stop. Do not mention this note. Take back the goodbye lightly, and go on with the next question or section. Only if everything really is done, say goodbye and call end_lesson again.)";
+const HINT =
+  "(On screen, not spoken: the student is stuck and pressed \"give me a hint\". Stay on this question. Say it again in simpler words, then give the start of a sentence or two answers to choose from. Do not answer for them and do not go on.)";
+const NOT_ANSWERED =
+  "(Class note, not from the student: the student has not answered yet, they only made thinking sounds. Do not mention this note. Go back to the question they were stuck on, ask it in simpler words, and give the start of a sentence or two answers to choose from. Do not go on until they answer or ask to skip.)";
+/** The teacher takes a pause for the end of an answer. While the student is thinking, she is not sent the silence. */
+const HOLD_AFTER_MS = 200;
+const HOLD_SOUNDS_MS = 6_000;
+const HOLD_UNFINISHED_MS = 3_000;
 const CHECK_SPEECH =
   "(On screen, not spoken: the student pressed \"check my pronunciation\". Think back to how their last answers sounded. Name the one or two sounds, stresses or endings that were most off, call show_pronunciation for each, and let them try. If you did not hear a problem, say so honestly and give them one sentence from the handout to read aloud, then judge that.)";
 /** Leaving an open question before this many answers is rushing. */
@@ -109,10 +117,14 @@ const newEntry = (sectionId: string): Entry => {
   const { id, corrections, phrase } = emptyExchange();
   return { id, sectionId, words: "", interim: "", answered: false, guess: "", laterGuess: "", useGuess: false, heard: false, heardLater: false, teacher: "", corrections, phrase };
 };
+/** The student said something that can be an answer. */
+const hasWords = (e: Entry) => !!(e.words || (e.interim && !isFiller(e.interim)) || (!e.answered && (e.guess || e.laterGuess)));
+/** The captions are certain that there were only thinking sounds; silence or a late caption proves nothing. */
+const onlySounds = (e: Entry) => (e.answered || isFiller(e.interim)) && !hasWords(e);
 const add = (before: string, next: string) => (before && next ? `${before} ${next}` : before || next);
 
 function view(e: Entry): SpokenExchange {
-  const faithful = add(e.words, e.interim);
+  const faithful = add(e.words, isFiller(e.interim) ? "" : e.interim);
   const rough = !faithful && e.useGuess && !e.answered ? (e.guess + e.laterGuess).trim() : "";
   return {
     id: e.id,
@@ -188,7 +200,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     const entry = captioned();
     if (entry.interim === text) return;
     entry.interim = text;
-    show(entry);
+    if (view(entry).student) show(entry);
     if (waiting?.entry === entry) waiting.touched();
   }
 
@@ -199,7 +211,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   function commit(interrupted = false) {
     const done = current;
     waiting?.settle();
-    if (done.words || done.interim || done.guess) {
+    if (hasWords(done)) {
       answersHere++;
       answersUnchecked++;
       recentWords = lastWordsOf(done);
@@ -264,7 +276,7 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
   function advice(before: ClassPosition | null, after: ClassPosition): string {
     const left = before && (before.sectionId !== after.sectionId || before.questionIndex !== after.questionIndex);
     // The answer she is reacting to may not have been closed yet.
-    const extra = current.words || current.interim || current.guess ? 1 : 0;
+    const extra = hasWords(current) ? 1 : 0;
     const answers = answersHere + extra;
     const notes: string[] = [];
     if (left) {
@@ -445,6 +457,8 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
     // Nothing said, nothing done: background noise she rightly ignored.
     if (!said.trim() && !tool && !answered) return;
     if (pushText === GO_ON && handsOver(said, connection?.script)) return;
+    // After a comment on "uh...", being told to go on would make her skip the question.
+    if (pushText === GO_ON && onlySounds(current)) pushText = NOT_ANSWERED;
     pending = tool ? STALLED_MS : HANGING_MS;
   }
 
@@ -585,6 +599,14 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
         const [section, question] = [Number(args.section), Number(args.question ?? 0)];
         if (!Number.isInteger(section) || !Number.isInteger(question)) return "Unknown place.";
         const before = position;
+        const here = before && connection?.sections ? connection.sections.indexOf(before.sectionId ?? "") + 1 : 0;
+        const forward = here > 0 && (section > here || (section === here && question > before!.questionIndex + 1));
+        if (forward && answersHere <= 0 && onlySounds(current)) {
+          pushText = NOT_ANSWERED;
+          pending = STALLED_MS;
+          if (turnDone && !audio.playing) goOnSoon();
+          return "Not moved: the student has not answered the last question.";
+        }
         const { position: next } = await api.moveClass(sessionId, { action: "mark", section, question });
         moveTo(next);
         return advice(before, next);
@@ -603,6 +625,20 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       default:
         return "Unknown tool.";
     }
+  }
+
+  let heldMs = 0;
+  let held: Int16Array[] = [];
+  /** Whether to keep this silence from the teacher, because the student is still looking for words. */
+  function holdSilence(ms: number): boolean {
+    if (voice.quietMs === 0) heldMs = 0;
+    if (voice.quietMs < HOLD_AFTER_MS || audio.playing || current.teacher || !current.heard || !captions?.active) return false;
+    const said = current.interim || current.words || (current.answered ? "uh" : "");
+    if (!isThinking(said)) return false;
+    const limit = isFiller(add(current.words, current.interim) || "uh") ? HOLD_SOUNDS_MS : HOLD_UNFINISHED_MS;
+    if (heldMs >= limit) return false;
+    heldMs += ms;
+    return true;
   }
 
   audio.onIdle(quiet);
@@ -631,7 +667,15 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       talking = false;
       captions?.end();
     }
-    if (open) socket?.sendRealtimeInput({ audio: { data: toBase64(samples), mimeType: `audio/pcm;rate=${INPUT_RATE}` } });
+    if (!open) return;
+    if (holdSilence(ms)) {
+      held.push(samples);
+      while (held.length * ms > LEAD_IN_MS) held.shift();
+      return;
+    }
+    // The end of the pause may hold the soft start of the next word.
+    for (const s of [...held, samples]) socket?.sendRealtimeInput({ audio: { data: toBase64(s), mimeType: `audio/pcm;rate=${INPUT_RATE}` } });
+    held = [];
   });
 
   return {
@@ -686,6 +730,14 @@ export function createGeminiTeacher({ api, sessionId, audio, connect, events }: 
       studentTurn();
       setState("thinking");
       send(CHECK_SPEECH);
+    },
+    hint() {
+      if (!socket) return;
+      if (current.teacher) commit();
+      audio.flush();
+      studentTurn();
+      setState("thinking");
+      send(HINT);
     },
     async goTo(sectionId) {
       audio.flush();

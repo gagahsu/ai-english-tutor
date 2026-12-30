@@ -43,6 +43,10 @@ export function createVad({ startMs = 150, silenceMs = 1_300, minLevel = 0.012 }
       }
       return null;
     },
+    /** How long it has been quiet. */
+    get quietMs() {
+      return quiet;
+    },
     reset() {
       talking = false;
       loud = 0;
